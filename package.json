@@ -1,14 +1,12 @@
 {
   "name": "ximi",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Ximi — reverse engineering workbench for the Kimi desktop distribution",
+  "description": "Ximi — a Kimi-style AI chat assistant with streaming Markdown replies, attachments and OpenAI-compatible model support (plus an offline demo mode).",
   "scripts": {
     "start": "node server.mjs",
-    "dev": "node --watch server.mjs",
-    "scan:asar": "node scripts/scan-asar.mjs",
-    "ghidra": "bash scripts/run-ghidra.sh"
+    "dev": "node --watch server.mjs"
   },
   "engines": {
     "node": ">=20"

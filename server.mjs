@@ -1,15 +1,75 @@
 #!/usr/bin/env node
-// Ximi — zero-dependency analysis workbench server.
+// Ximi — zero-dependency Kimi-style AI chat assistant server.
+// Serves the browser UI and proxies chat requests to any OpenAI-compatible
+// chat completions endpoint (Moonshot / Kimi, OpenAI, custom). Falls back to a
+// built-in offline demo responder when no API key is available.
+
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildDemoReply } from './lib/demo.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'data');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
+const APP_VERSION = '2.0.0';
+
+// Optional server-side key (so a Codespace can share one key via secrets).
+const SERVER_KEY =
+  process.env.XIMI_API_KEY ||
+  process.env.KIMI_API_KEY ||
+  process.env.MOONSHOT_API_KEY ||
+  process.env.OPENAI_API_KEY ||
+  '';
+
+const DEFAULT_BASE_URL =
+  process.env.XIMI_BASE_URL ||
+  (process.env.OPENAI_API_KEY && !process.env.KIMI_API_KEY && !process.env.MOONSHOT_API_KEY && !process.env.XIMI_API_KEY
+    ? 'https://api.openai.com/v1'
+    : 'https://api.moonshot.ai/v1');
+
+const DEFAULT_MODEL = process.env.XIMI_MODEL || 'kimi-k2-turbo-preview';
+
+const PROVIDERS = [
+  {
+    id: 'moonshot-intl',
+    label: 'Moonshot / Kimi — International',
+    baseUrl: 'https://api.moonshot.ai/v1',
+    models: ['kimi-k2-turbo-preview', 'kimi-k2-thinking', 'kimi-latest', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
+    keyUrl: 'https://platform.moonshot.ai/console/api-keys',
+  },
+  {
+    id: 'moonshot-cn',
+    label: 'Moonshot / Kimi — China',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    models: ['kimi-k2-turbo-preview', 'kimi-k2-thinking', 'kimi-latest', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
+    keyUrl: 'https://platform.moonshot.cn/console/api-keys',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'],
+    keyUrl: 'https://platform.openai.com/api-keys',
+  },
+  {
+    id: 'custom',
+    label: 'Custom (OpenAI-compatible)',
+    baseUrl: '',
+    models: [],
+    keyUrl: '',
+  },
+];
+
+const DEFAULT_SYSTEM_PROMPT = [
+  'You are Ximi, a friendly, precise AI assistant.',
+  'Answer clearly and structure longer answers with Markdown (headings, short lists, tables when useful).',
+  'Always tag code blocks with the correct language and keep examples focused.',
+  'If you are not sure about something, say so instead of inventing facts.',
+  'Reply in the same language the user writes in.',
+].join(' ');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -20,344 +80,406 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
 };
 
-async function readJson(name, fallback = null) {
-  try {
-    return JSON.parse(await fs.readFile(path.join(DATA_DIR, name), 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
+/* ------------------------------------------------------------------ */
+/* helpers                                                             */
+/* ------------------------------------------------------------------ */
 
-function escapeHtml(s) {
-  return String(s)
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
-function inlineMd(s) {
-  return escapeHtml(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-}
-
-function mdToHtml(md) {
-  const lines = md.split('\n');
-  const out = [];
-  let inCode = false;
-  let inList = false;
-  let para = [];
-
-  const flushPara = () => {
-    if (para.length) {
-      out.push(`<p>${inlineMd(para.join(' '))}</p>`);
-      para = [];
-    }
-  };
-  const closeList = () => {
-    if (inList) {
-      out.push('</ul>');
-      inList = false;
-    }
-  };
-
-  for (const line of lines) {
-    if (line.startsWith('```')) {
-      flushPara();
-      closeList();
-      if (inCode) {
-        out.push('</code></pre>');
-        inCode = false;
-      } else {
-        out.push('<pre class="report-code"><code>');
-        inCode = true;
-      }
-      continue;
-    }
-    if (inCode) {
-      out.push(escapeHtml(line) + '\n');
-      continue;
-    }
-    const h = line.match(/^(#{1,4})\s+(.*)$/);
-    if (h) {
-      flushPara();
-      closeList();
-      const level = h[1].length;
-      out.push(`<h${level}>${inlineMd(h[2])}</h${level}>`);
-      continue;
-    }
-    const li = line.match(/^\s*[-*]\s+(.*)$/);
-    if (li) {
-      flushPara();
-      if (!inList) {
-        out.push('<ul>');
-        inList = true;
-      }
-      out.push(`<li>${inlineMd(li[1])}</li>`);
-      continue;
-    }
-    if (!line.trim()) {
-      flushPara();
-      closeList();
-      continue;
-    }
-    closeList();
-    para.push(line.trim());
-  }
-  flushPara();
-  closeList();
-  if (inCode) out.push('</code></pre>');
-  return out.join('\n');
-}
-
-function buildFindings(program, asar) {
-  const findings = [...(program.findings || [])];
-  if (asar) {
-    const obf = asar.obfuscatedFiles || [];
-    if (obf.length) {
-      const top = obf[0];
-      findings.push({
-        severity: 'warning',
-        tag: 'app.asar',
-        title: 'Main-process JavaScript is heavily obfuscated',
-        detail: `${obf.length}+ files contain obfuscator-style _0x identifiers; ${top.path} alone has ${top.matches.toLocaleString()} matches. Deobfuscation is required before meaningful review of the main process logic.`,
-      });
-    }
-    const secretHits = (asar.secretIndicators || []).filter((s) => s.count > 0);
-    findings.push({
-      severity: secretHits.length ? 'warning' : 'info',
-      title: secretHits.length
-        ? 'Potential secret-like literals detected in app.asar'
-        : 'No obvious hard-coded secret patterns found',
-      detail: secretHits.length
-        ? secretHits.map((s) => `${s.name}: ${s.count}`).join('; ')
-        : 'Static regex scan of bundled JS/JSON found no AWS keys, GitHub tokens, JWTs, private key blocks, or similar patterns. This is not proof of absence.',
-      tag: 'app.asar',
-    });
-  }
-  return findings;
-}
-
-function buildSummary(program, asar) {
-  const realFunctions = (program.functions || []).filter((f) => f.kind === 'real').length;
-  const importThunks = (program.functions || []).filter((f) => f.kind === 'import').length;
-  return {
-    target: program.target,
-    counts: {
-      functions: (program.functions || []).length,
-      realFunctions,
-      importThunks,
-      imports: (program.imports || []).length,
-      strings: (program.strings || []).length,
-      segments: (program.segments || []).length,
-      asarFiles: asar?.archive?.totalFiles ?? 0,
-      asarBytes: asar?.archive?.totalBytes ?? 0,
-      asarJsFiles: asar?.archive?.fileTypes?.js ?? 0,
-      domains: asar?.scan?.uniqueDomains ?? 0,
-      urls: asar?.scan?.uniqueUrls ?? 0,
-      endpoints: asar?.endpoints?.length ?? 0,
-      envVars: asar?.scan?.uniqueEnvVars ?? 0,
-      ipcChannels: asar?.scan?.uniqueIpcChannels ?? 0,
-      dependencies: asar?.package?.dependenciesCount ?? 0,
-    },
-    findings: buildFindings(program, asar),
-    binaries: program.binaries || [],
-    pipeline: program.pipeline || [],
-    asar: asar ? {
-      package: asar.package,
-      archive: asar.archive,
-      scan: asar.scan,
-      topDomains: (asar.domains || []).slice(0, 8),
-      apiCounts: (asar.apiCounts || []).slice(0, 8),
-      secretIndicators: asar.secretIndicators || [],
-    } : null,
-  };
-}
-
-function buildReport(program, asar) {
-  const t = program.target || {};
-  const findings = buildFindings(program, asar);
-  const lines = [];
-  lines.push('# Ximi reverse engineering report');
-  lines.push('');
-  lines.push(`**Target:** ${t.app || 'Kimi'} — ${t.name || 'binary'}`);
-  lines.push(`**Bundle:** \`${t.bundleId || 'n/a'}\` · **Version:** ${t.version || 'n/a'}`);
-  lines.push(`**Architecture:** ${t.language || 'n/a'} · **Format:** ${t.format || 'n/a'}`);
-  lines.push(`**Binary SHA-256:** \`${t.sha256 || 'n/a'}\``);
-  lines.push('');
-  lines.push('## Executive summary');
-  lines.push('');
-  lines.push('- The Kimi main executable is a standard Electron launcher stub, not the application logic.');
-  lines.push('- The launcher enables `ELECTRON_RUN_AS_NODE` dispatch via the Electron `RunAsNode` fuse check.');
-  lines.push('- Application logic and UI are bundled inside `app.asar` as JavaScript.');
-  lines.push('- The app is signed and notarized by Beijing Moonshot Technology Co., Ltd.');
-  lines.push('');
-  lines.push('## Key findings');
-  lines.push('');
-  for (const f of findings) {
-    lines.push(`- **[${String(f.severity || 'info').toUpperCase()}] ${f.title}** — ${f.detail}`);
-  }
-  lines.push('');
-  lines.push('## Native binary analysis (Ghidra)');
-  lines.push('');
-  lines.push(`- Functions discovered: ${(program.functions || []).length}`);
-  lines.push(`- Imports: ${(program.imports || []).length}`);
-  lines.push(`- Exports: ${(program.exports || []).length}`);
-  lines.push(`- Segments: ${(program.segments || []).length}`);
-  lines.push('');
-  lines.push('### Functions');
-  lines.push('');
-  for (const fn of program.functions || []) {
-    lines.push(`- \`0x${String(fn.address).replace(/^0x/, '')}\` **${fn.name}** (${fn.kind})`);
-  }
-  lines.push('');
-  lines.push('### Launcher pseudocode');
-  lines.push('');
-  lines.push('```c');
-  const entry = (program.functions || []).find((f) => f.name === 'entry');
-  lines.push(entry?.decompiled || '// decompilation unavailable');
-  lines.push('```');
-  lines.push('');
-  if (asar) {
-    lines.push('## app.asar analysis');
-    lines.push('');
-    lines.push(`- Bundled files: ${asar.archive.totalFiles} (${(asar.archive.totalBytes / 1e6).toFixed(1)} MB)`);
-    lines.push(`- JavaScript files: ${asar.archive.fileTypes?.js ?? 0}`);
-    lines.push(`- npm package: \`${asar.package.name}\` v${asar.package.version} (${asar.package.dependenciesCount} runtime dependencies)`);
-    lines.push(`- Unique URLs: ${asar.scan.uniqueUrls} across ${asar.scan.uniqueDomains} domains`);
-    lines.push(`- IPC channels identified: ${asar.scan.uniqueIpcChannels}`);
-    lines.push(`- Environment variables referenced: ${asar.scan.uniqueEnvVars}`);
-    lines.push('');
-    lines.push('### Top domains');
-    lines.push('');
-    for (const d of (asar.domains || []).slice(0, 15)) lines.push(`- \`${d.domain}\` — ${d.count} references`);
-    lines.push('');
-    lines.push('### Interesting endpoints');
-    lines.push('');
-    for (const e of (asar.endpoints || []).slice(0, 25)) lines.push(`- \`${e.url}\` — ${e.count} references`);
-    lines.push('');
-    lines.push('### Capability signals');
-    lines.push('');
-    for (const a of asar.apiCounts || []) lines.push(`- ${a.name}: ${a.count}`);
-    lines.push('');
-    lines.push('### Obfuscated bundles');
-    lines.push('');
-    for (const o of asar.obfuscatedFiles || []) lines.push(`- \`${o.path}\` — ${o.matches.toLocaleString()} obfuscator-style identifiers (${(o.size / 1e6).toFixed(1)} MB)`);
-    lines.push('');
-    lines.push('### Secret-like indicators');
-    lines.push('');
-    for (const s of asar.secretIndicators || []) lines.push(`- ${s.name}: ${s.count}`);
-    lines.push('');
-    if ((asar.targetEndpoints || []).length) {
-      lines.push('### Kimi / API endpoints');
-      lines.push('');
-      for (const e of asar.targetEndpoints.slice(0, 25)) lines.push(`- \`${e.url}\` — ${e.count} references`);
-      lines.push('');
-    }
-  }
-  lines.push('## Reproduction pipeline');
-  lines.push('');
-  lines.push('```bash');
-  lines.push('# 1. Extract the Mach-O launcher from the DMG');
-  lines.push('hdiutil attach -readonly -nobrowse -mountpoint /tmp/kimi_mnt ~/Downloads/kimi_3.2.25.dmg');
-  lines.push('cp "/tmp/kimi_mnt/Kimi Installer.app/Contents/Helpers/Kimi.app/Contents/MacOS/Kimi" ./Kimi');
-  lines.push('');
-  lines.push('# 2. Re-run Ghidra headless export');
-  lines.push('bash scripts/run-ghidra.sh ./Kimi data/program.json');
-  lines.push('');
-  lines.push('# 3. Re-scan the Electron app bundle');
-  lines.push('node scripts/scan-asar.mjs "/tmp/kimi_mnt/Kimi Installer.app/Contents/Helpers/Kimi.app/Contents/Resources/app.asar" data/asar-report.json');
-  lines.push('```');
-  lines.push('');
-  lines.push('## Notes & limitations');
-  lines.push('');
-  lines.push('- Ximi analyzes a local copy of the Kimi distribution for research and interoperability. It does not redistribute Kimi assets or code.');
-  lines.push('- Static ASAR regex scanning shows indicators, not proof of vulnerability or malicious behavior.');
-  lines.push('- The KimiInstaller binary has not been included in the native findings yet; run the Ghidra pipeline on it to extend coverage.');
-  lines.push('');
-  return lines.join('\n');
-}
-
-async function sendJson(res, code, obj) {
+function sendJson(res, code, obj) {
+  if (res.writableEnded) return;
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
   res.end(body);
 }
+
+function readBody(req, limit = 8 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(Object.assign(new Error('Request body is too large (limit 8 MB).'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(Object.assign(new Error('Request body must be valid JSON.'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function clampString(value, max) {
+  return typeof value === 'string' ? value.slice(0, max) : '';
+}
+
+function normalizeMessages(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const m of raw.slice(-60)) {
+    if (!m || typeof m !== 'object') continue;
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    const content = clampString(m.content, 40_000).trim();
+    if (!content) continue;
+    out.push({ role: m.role, content });
+  }
+  // keep the total payload bounded
+  let total = 0;
+  const kept = [];
+  for (let i = out.length - 1; i >= 0; i--) {
+    total += out[i].content.length;
+    if (total > 160_000 && kept.length) break;
+    kept.unshift(out[i]);
+  }
+  while (kept.length && kept[0].role !== 'user') kept.shift();
+  return kept;
+}
+
+function normalizeBaseUrl(raw) {
+  const fallback = DEFAULT_BASE_URL;
+  let value = clampString(raw, 500).trim();
+  if (!value) value = fallback;
+  value = value.replace(/\/+$/, '');
+  // Accept a full /chat/completions URL too.
+  value = value.replace(/\/chat\/completions$/i, '');
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  return value;
+}
+
+function sendEvent(res, obj) {
+  if (res.writableEnded || res.destroyed) return;
+  res.write(`data: ${JSON.stringify(obj)}\n\n`);
+}
+
+/* ------------------------------------------------------------------ */
+/* demo mode                                                           */
+/* ------------------------------------------------------------------ */
+
+async function streamDemo(res, messages, signal) {
+  sendEvent(res, { type: 'meta', mode: 'demo', model: 'demo-offline' });
+  const reply = buildDemoReply(messages);
+
+  // Stream in small chunks so the UI shows a natural typing effect.
+  const chunks = reply.match(/\s*\S+|\s+/g) || [reply];
+  let buffer = '';
+  let count = 0;
+  for (const chunk of chunks) {
+    if (signal.aborted || res.writableEnded || res.destroyed) break;
+    buffer += chunk;
+    count += 1;
+    if (count % 2 === 0 || buffer.length > 24) {
+      sendEvent(res, { type: 'delta', text: buffer });
+      buffer = '';
+      await sleep(14);
+    }
+  }
+  if (buffer && !signal.aborted) sendEvent(res, { type: 'delta', text: buffer });
+  if (!signal.aborted) {
+    sendEvent(res, { type: 'done' });
+    res.end();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* upstream (OpenAI-compatible) streaming                               */
+/* ------------------------------------------------------------------ */
+
+async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal }) {
+  const url = `${baseUrl}/chat/completions`;
+  sendEvent(res, { type: 'meta', mode: 'api', model, baseUrl });
+
+  let upstream;
+  try {
+    upstream = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({ model, messages, stream: true }),
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted) return;
+    const reason = err?.cause?.code || err?.message || 'network error';
+    sendEvent(res, {
+      type: 'error',
+      message: `Could not reach ${url} (${reason}). Check the Base URL in Settings and your network connection.`,
+    });
+    sendEvent(res, { type: 'done' });
+    res.end();
+    return;
+  }
+
+  if (!upstream.ok) {
+    const raw = await upstream.text().catch(() => '');
+    let detail = raw.slice(0, 600);
+    try {
+      const parsed = JSON.parse(raw);
+      detail = parsed?.error?.message || parsed?.message || detail;
+    } catch {
+      /* keep raw text */
+    }
+    const hints = {
+      400: 'The provider rejected the request. The model name may be invalid for this endpoint.',
+      401: 'The API key was rejected. Double-check it in Settings.',
+      403: 'Access denied. Your key may not have permission to use this model.',
+      404: 'Endpoint or model not found. Check the Base URL and model name.',
+      429: 'Rate limit or quota exceeded. Wait a moment or check your provider balance.',
+      500: 'The provider had an internal error. Try again in a moment.',
+      502: 'The provider is temporarily unreachable. Try again in a moment.',
+      503: 'The provider is overloaded. Try again in a moment.',
+    };
+    sendEvent(res, {
+      type: 'error',
+      status: upstream.status,
+      message: `${hints[upstream.status] || 'The provider returned an error.'} (HTTP ${upstream.status})${detail ? ` — ${detail}` : ''}`,
+    });
+    sendEvent(res, { type: 'done' });
+    res.end();
+    return;
+  }
+
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let done = false;
+
+  try {
+    while (!done) {
+      const { value, done: streamDone } = await reader.read();
+      if (streamDone) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let newline;
+      while ((newline = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line || !line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') {
+          done = true;
+          break;
+        }
+        let json;
+        try {
+          json = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        const choice = json.choices?.[0];
+        const delta = choice?.delta || {};
+        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+          sendEvent(res, { type: 'reasoning', text: delta.reasoning_content });
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+          sendEvent(res, { type: 'delta', text: delta.content });
+        }
+        if (choice?.finish_reason) {
+          sendEvent(res, { type: 'finish', reason: choice.finish_reason });
+        }
+      }
+    }
+  } catch (err) {
+    if (!signal.aborted) {
+      sendEvent(res, { type: 'error', message: `The response stream was interrupted: ${err?.message || err}` });
+    }
+  }
+
+  if (!signal.aborted && !res.writableEnded) {
+    sendEvent(res, { type: 'done' });
+    res.end();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* static files                                                        */
+/* ------------------------------------------------------------------ */
 
 async function serveStatic(res, urlPath) {
   let rel = decodeURIComponent(urlPath);
   if (rel === '/' || rel === '') rel = '/index.html';
   const filePath = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^([/\\])+/, ''));
   if (!filePath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403); res.end('Forbidden'); return;
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
   }
   try {
     const data = await fs.readFile(filePath);
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream' };
+    if (ext === '.html') headers['Cache-Control'] = 'no-cache';
+    res.writeHead(200, headers);
     res.end(data);
   } catch {
+    if (path.extname(filePath)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
     try {
       const data = await fs.readFile(path.join(PUBLIC_DIR, 'index.html'));
-      res.writeHead(200, { 'Content-Type': MIME['.html'] });
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
       res.end(data);
     } catch {
-      res.writeHead(404); res.end('Not found');
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
     }
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* chat route                                                          */
+/* ------------------------------------------------------------------ */
+
+async function handleChat(req, res) {
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (err) {
+    return sendJson(res, err.status || 400, { error: err.message });
+  }
+
+  const messages = normalizeMessages(body.messages);
+  if (!messages.length) {
+    return sendJson(res, 400, { error: 'Send at least one non-empty user message.' });
+  }
+  const last = messages[messages.length - 1];
+  if (last.role !== 'user') {
+    return sendJson(res, 400, { error: 'The last message must come from the user.' });
+  }
+
+  const provider = body.provider === 'demo' ? 'demo' : 'api';
+  const clientKey = clampString(body.apiKey, 400).trim();
+  const apiKey = clientKey || SERVER_KEY;
+  const baseUrl = normalizeBaseUrl(body.baseUrl);
+  const model = clampString(body.model, 120).trim() || DEFAULT_MODEL;
+  const systemPrompt = clampString(body.systemPrompt, 4000).trim() || DEFAULT_SYSTEM_PROMPT;
+
+  if (provider === 'api' && !apiKey) {
+    return sendJson(res, 400, {
+      error: 'No API key configured. Add one in Settings or switch to Demo mode.',
+      code: 'NO_API_KEY',
+    });
+  }
+  if (provider === 'api' && !baseUrl) {
+    return sendJson(res, 400, { error: 'The Base URL in Settings is not a valid http(s) URL.' });
+  }
+
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  const controller = new AbortController();
+  let clientGone = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientGone = true;
+      controller.abort();
+    }
+  });
+
+  try {
+    if (provider === 'demo') {
+      await streamDemo(res, messages, controller.signal);
+    } else {
+      const payload = [{ role: 'system', content: systemPrompt }, ...messages];
+      await streamUpstream(res, { baseUrl, apiKey, model, messages: payload, signal: controller.signal });
+    }
+  } catch (err) {
+    if (!clientGone) {
+      console.error('[ximi] chat error:', err);
+      sendEvent(res, { type: 'error', message: `Unexpected server error: ${err?.message || err}` });
+      sendEvent(res, { type: 'done' });
+    }
+  } finally {
+    if (!res.writableEnded && !clientGone) res.end();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* server                                                              */
+/* ------------------------------------------------------------------ */
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const p = url.pathname;
 
-    if (p === '/api/health') return sendJson(res, 200, { ok: true, app: 'Ximi', time: new Date().toISOString() });
-
-    if (p === '/api/program') {
-      const program = await readJson('program.json');
-      if (!program) return sendJson(res, 404, { error: 'program.json not found' });
-      return sendJson(res, 200, program);
+    if (p === '/api/health') {
+      return sendJson(res, 200, {
+        ok: true,
+        app: 'Ximi',
+        version: APP_VERSION,
+        mode: SERVER_KEY ? 'api' : 'demo',
+        time: new Date().toISOString(),
+      });
     }
 
-    if (p === '/api/asar') {
-      const asar = await readJson('asar-report.json');
-      if (!asar) return sendJson(res, 404, { error: 'asar-report.json not found — run scripts/scan-asar.mjs first' });
-      return sendJson(res, 200, asar);
+    if (p === '/api/config') {
+      return sendJson(res, 200, {
+        app: 'Ximi',
+        version: APP_VERSION,
+        serverKey: Boolean(SERVER_KEY),
+        defaultBaseUrl: DEFAULT_BASE_URL,
+        defaultModel: DEFAULT_MODEL,
+        systemPrompt: DEFAULT_SYSTEM_PROMPT,
+        providers: PROVIDERS,
+      });
     }
 
-    if (p === '/api/overview') {
-      const [program, asar] = await Promise.all([readJson('program.json'), readJson('asar-report.json')]);
-      if (!program) return sendJson(res, 404, { error: 'program.json not found' });
-      return sendJson(res, 200, buildSummary(program, asar));
+    if (p === '/api/chat' && req.method === 'POST') {
+      return handleChat(req, res);
     }
 
-    if (p === '/api/report.md' || p === '/api/report') {
-      const [program, asar] = await Promise.all([readJson('program.json'), readJson('asar-report.json')]);
-      if (!program) return sendJson(res, 404, { error: 'program.json not found' });
-      const markdown = buildReport(program, asar);
-      if (p === '/api/report.md') {
-        res.writeHead(200, {
-          'Content-Type': 'text/markdown; charset=utf-8',
-          'Content-Disposition': 'attachment; filename="ximi-report.md"',
-        });
-        return res.end(markdown);
-      }
-      return sendJson(res, 200, { markdown, html: mdToHtml(markdown) });
+    if (p.startsWith('/api/')) {
+      return sendJson(res, 404, { error: 'Unknown API route' });
     }
 
-    if (p.startsWith('/api/')) return sendJson(res, 404, { error: 'Unknown API route' });
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Method not allowed');
+    }
+
     return serveStatic(res, p);
   } catch (err) {
-    console.error('[ximi] error', err);
+    console.error('[ximi] request error:', err);
     sendJson(res, 500, { error: String(err?.message || err) });
   }
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`\n  Ximi — Kimi RE Workbench`);
-  console.log(`  http://localhost:${PORT}\n`);
+  console.log(`\n  Ximi — AI chat assistant`);
+  console.log(`  http://localhost:${PORT}`);
+  console.log(`  mode: ${SERVER_KEY ? 'API key detected on server' : 'Demo (no server API key)'}\n`);
 });
+
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+process.on('SIGINT', () => server.close(() => process.exit(0)));

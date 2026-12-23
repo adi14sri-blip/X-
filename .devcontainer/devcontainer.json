@@ -1,11 +1,7 @@
 {
-  "name": "Ximi — Kimi RE Workbench",
+  "name": "Ximi — AI Chat Assistant",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
   "features": {
-    "ghcr.io/devcontainers/features/java:1": {
-      "version": "21",
-      "jdkDistro": "tem"
-    },
     "ghcr.io/devcontainers/features/sshd:1": {
       "version": "latest"
     }

@@ -1,138 +1,95 @@
 # Ximi
 
-**Ximi** is a reverse-engineering workbench for the Kimi desktop distribution. It pairs a **Ghidra headless** native analysis pipeline with a static **Electron `app.asar`** scanner and presents the results in a local web UI.
+**Ximi** is a Kimi-inspired AI chat assistant you can run anywhere Node.js runs. It has a clean sidebar-and-chat UI, streams Markdown answers with syntax-highlighted code blocks, accepts text/code file attachments, and can talk to **any OpenAI-compatible chat completions API** — including Moonshot's Kimi models.
 
-> Ximi is for research and interoperability on a local copy of the Kimi distribution. It does not redistribute Kimi assets or bundled source code.
+> Ximi is an independent project inspired by the look and feel of modern AI chat apps. It does not include, redistribute or bundle any Kimi/Moonshot assets or source code — you bring your own API key, or use the built-in offline demo mode.
 
-## What it shows
+## Features
 
-- **Overview** — target profile, key findings, pipeline status, distribution artifacts.
-- **Binaries** — extracted Mach-O artifacts (`Kimi`, `KimiInstaller`, Electron Framework) and the commands to analyze them.
-- **Functions** — Ghidra-decompiled pseudocode, AArch64 disassembly, callers and callees for the Kimi launcher.
-- **app.asar** — file index, Kimi/API endpoints, domains, dependencies, capability signals, obfuscated bundles, environment variables, IPC channels, secret indicators and a searchable file explorer.
-- **Report** — correlated Markdown report with a one-click download.
+- **Kimi-style chat UI** — collapsible sidebar with chat history (Today / Yesterday / Previous 7 days / Previous 30 days / Older), search, rename, delete, and `⌘/Ctrl+K` for a new chat.
+- **Streaming answers** — replies render live as Markdown (headings, lists, task lists, tables, blockquotes, links, inline code, fenced code blocks with a Copy button). Thinking/reasoning tags from reasoning models are shown in a collapsible panel.
+- **Real models** — connect Moonshot Kimi (`https://api.moonshot.ai/v1` or `https://api.moonshot.cn/v1`), OpenAI, or any custom OpenAI-compatible endpoint. Presets, model name, base URL and an optional system prompt are all in **Settings**.
+- **Honest Demo mode** — works with no key and no network. Greetings, arithmetic (e.g. `15% of 240`), extractive summaries (`Summarize: …`), starter code for common languages, short knowledge notes on tech topics, poems/jokes/ideas. Every demo reply is clearly tagged **Demo response**.
+- **File attachments** — attach text/code files (≤ 200 KB each, up to 5) via the paperclip, paste, or drag & drop. Contents are read in your browser and included in the message you send.
+- **Your key stays in your browser** — the API key is stored in `localStorage` only and forwarded through the local Ximi server to the provider you chose.
+- **Light & dark themes**, export any chat as Markdown, responsive layout for mobile.
 
-## Current analysis: Kimi 3.2.25 (arm64)
+## Modes
 
-The bundled data captures the analysis of `kimi_3.2.25.dmg`:
+| Mode | What it is | Needs |
+| --- | --- | --- |
+| **Demo mode** | Offline template responder in `lib/demo.mjs`. Not an LLM. | Nothing |
+| **Kimi API / OpenAI-compatible** | Real streamed answers from a model provider. | An API key in Settings, or a key set as an env var on the server |
 
-- `Kimi` (`Kimi.app/Contents/MacOS/Kimi`) — 53 KB Electron launcher stub, Mach-O arm64.
-  - 9 functions (2 native + 7 import thunks), 11 imports, 8 meaningful strings, 9 segments.
-  - Entry calls `electron::fuses::IsRunAsNodeEnabled()` + `getenv("ELECTRON_RUN_AS_NODE")` and dispatches to `ElectronInitializeICUandStartNode()` or `ElectronMain()`.
-  - `FUN_1000004c0` guards stdin/stdout/stderr and redirects `EBADF` descriptors to `/dev/null`.
-- `app.asar` — 1,953 files (276 MB), 201 runtime dependencies, 10k+ URLs / 419 domains, heavily obfuscated main-process bundle (`out/main/index.js`).
-- Signed and notarized by `Beijing Moonshot Technology Co., Ltd (2J9472RW75)`.
+To use a real model: open **Settings** (gear icon, sidebar mode card, or the model pill in the top bar) → choose **Kimi API** → paste your key from [platform.moonshot.ai](https://platform.moonshot.ai/console/api-keys) (or OpenAI / custom) → pick a preset, model and base URL → **Save settings**.
 
 ## Quick start
 
-Requires **Node.js 20+**. No npm dependencies.
+Requires **Node.js 20+**. Zero npm dependencies.
 
 ```bash
-npm start
+node server.mjs
 # open http://localhost:3000
 ```
 
-Or with auto-reload:
+or
 
 ```bash
-npm run dev
+npm start        # production
+npm run dev      # auto-restart on file changes
 ```
+
+Environment variables (all optional):
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | HTTP port (default `3000`) |
+| `HOST` | Bind address (default `0.0.0.0`) |
+| `XIMI_API_KEY` | Server-side API key fallback. `KIMI_API_KEY`, `MOONSHOT_API_KEY` and `OPENAI_API_KEY` are also accepted |
+| `XIMI_BASE_URL` | Default base URL (default `https://api.moonshot.ai/v1`; auto-switches to OpenAI if only `OPENAI_API_KEY` is set) |
+| `XIMI_MODEL` | Default model (default `kimi-k2-turbo-preview`) |
+
+Never commit real keys. In a Codespace, add the key as a secret or environment variable rather than editing files.
 
 ## GitHub Codespaces
 
-The repo includes `.devcontainer/devcontainer.json`:
-
-- Node 22 + Java 21 devcontainer image
-- Port `3000` forwarded with auto-preview
-- `postAttachCommand` starts `npm start`
-
-Create/connect to a Codespace from the GitHub UI, or with the GitHub CLI:
-
-```bash
-gh auth refresh -h github.com -s codespace
-gh codespace create -R adi14sri-blip/X-
-gh codespace code -R adi14sri-blip/X-
-```
-
-## Analysis pipeline
-
-### 1. Extract binaries from the DMG (macOS)
-
-```bash
-hdiutil attach -readonly -nobrowse -mountpoint /tmp/kimi_mnt ~/Downloads/kimi_3.2.25.dmg
-
-mkdir -p ~/Downloads/kimi_extracted
-cp "/tmp/kimi_mnt/Kimi Installer.app/Contents/Helpers/Kimi.app/Contents/MacOS/Kimi" \
-   ~/Downloads/kimi_extracted/Kimi
-cp "/tmp/kimi_mnt/Kimi Installer.app/Contents/MacOS/Kimi Installer" \
-   ~/Downloads/kimi_extracted/KimiInstaller
-
-hdiutil detach /tmp/kimi_mnt
-```
-
-### 2. Analyze a Mach-O binary with Ghidra headless
-
-```bash
-GHIDRA_HOME=/path/to/ghidra bash scripts/run-ghidra.sh \
-  ~/Downloads/kimi_extracted/KimiInstaller data/kimi-installer.json
-```
-
-`scripts/run-ghidra.sh` runs `analyzeHeadless` with `scripts/ExportXimi.java` and writes a JSON export (program info, functions, imports, exports, strings, segments). The checked-in `data/program.json` is the curated Ximi fixture for the `Kimi` launcher.
-
-Import settings for manual Ghidra use:
-
-- **Format:** `Mac OS X Mach-O`
-- **Language:** `AARCH64:LE:64:AppleSilicon`
-- **Compiler:** `default`
-
-### 3. Scan the Electron bundle
-
-```bash
-node scripts/scan-asar.mjs \
-  "/tmp/kimi_mnt/Kimi Installer.app/Contents/Helpers/Kimi.app/Contents/Resources/app.asar" \
-  data/asar-report.json
-```
-
-The scanner parses the ASAR header directly, indexes every file, reads `package.json`, and performs regex-based static analysis over bundled JS/JSON. It stores aggregate findings only.
-
-### 4. Restart Ximi
-
-```bash
-npm start
-```
+The repo ships with a devcontainer (`.devcontainer/`) that forwards port 3000 and auto-starts the server via `.devcontainer/start.sh`. Open the forwarded port (make it **Public** in the Ports tab if you want to share the URL) and Ximi is ready.
 
 ## Project layout
 
-```text
-.
-├── server.mjs                  # zero-dependency HTTP server + report builder
-├── public/
-│   ├── index.html
-│   ├── styles.css
-│   └── app.js                  # SPA views: overview, binaries, functions, asar, report
-├── scripts/
-│   ├── run-ghidra.sh           # Ghidra headless orchestration
-│   ├── ExportXimi.java         # Ghidra postScript JSON exporter
-│   └── scan-asar.mjs           # app.asar parser + static scanner
-├── data/
-│   ├── program.json            # Kimi launcher analysis fixture
-│   └── asar-report.json        # aggregate app.asar scan report
-└── .devcontainer/devcontainer.json
+```
+server.mjs            Zero-dependency HTTP server: static files, /api/config, /api/chat (SSE)
+lib/demo.mjs          Offline demo responder
+public/index.html     App shell
+public/styles.css     Light/dark theme styles
+public/js/app.js      Main frontend controller (chat state, streaming, export, shortcuts)
+public/js/settings.js Settings modal logic
+public/js/sidebar.js  Chat history sidebar
+public/js/attachments.js File attachments
+public/js/markdown.js Markdown → HTML renderer
+public/js/render.js   Message/empty-state HTML builders
+public/js/icons.js    Inline SVG icons
+public/js/util.js     Small helpers
 ```
 
 ## API
 
-| Route | Description |
-|---|---|
-| `GET /api/health` | health probe |
-| `GET /api/overview` | summary counts, findings, pipeline, binaries |
-| `GET /api/program` | native program, functions, decompilation, disassembly |
-| `GET /api/asar` | full aggregate ASAR report |
-| `GET /api/report` | `{ markdown, html }` report |
-| `GET /api/report.md` | Markdown download |
+- `GET /api/health` → `{ ok, app, version, mode, time }`
+- `GET /api/config` → `{ app, version, serverKey, defaultBaseUrl, defaultModel, systemPrompt, providers }`
+- `POST /api/chat` with `{ messages: [{ role: "user" | "assistant", content }], provider: "demo" | "api", apiKey?, baseUrl?, model?, systemPrompt? }` → `text/event-stream` with `data:` frames:
+  - `{ type: "meta", mode, model }`
+  - `{ type: "reasoning", text }`
+  - `{ type: "delta", text }`
+  - `{ type: "finish", reason }`
+  - `{ type: "error", message, status? }`
+  - `{ type: "done" }`
 
-## Notes & limitations
+## Privacy
 
-- Ghidra analysis covers the 53 KB launcher stub. Kimi's actual application logic lives in JavaScript inside `app.asar`, and its main process bundle is heavily obfuscated.
-- Regex-based ASAR scanning produces indicators, not proof of vulnerabilities or secrets. Capability counts include library code and minified strings.
-- The `KimiInstaller` binary and Electron Framework have not yet been included in the native findings; run the Ghidra pipeline on them to extend coverage.
+- Chat history, settings and API keys live in your browser's `localStorage` (`ximi.chats.v2`, `ximi.settings.v2`). Clearing site data removes them.
+- In API mode your browser sends the key to the local Ximi server, which forwards it to the provider endpoint you configured. Nothing else is stored server-side.
+- Attached files are read with `FileReader`/`file.text()` in the browser and included only in that message's request.
+
+## License
+
+MIT

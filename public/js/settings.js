@@ -1,0 +1,203 @@
+// Settings modal controller (provider, key, base URL, model, system prompt).
+
+import { $, escapeHtml } from './util.js';
+
+export function createSettingsController({ getSettings, setSettings, getServerConfig, onChange, toast }) {
+  const modal = $('#settingsModal');
+  let currentPresetModels = [];
+
+  const providers = () => getServerConfig()?.providers || [];
+
+  function syncProviderUI() {
+    const api = $('#providerApi').checked;
+    $('#providerDemoCard').classList.toggle('selected', !api);
+    $('#providerApiCard').classList.toggle('selected', api);
+    $('#apiFields').classList.toggle('disabled', !api);
+    $('#apiFields').setAttribute('aria-hidden', api ? 'false' : 'true');
+  }
+
+  function updateBaseUrlHint() {
+    const hint = $('#baseUrlHint');
+    const raw = $('#setBaseUrl').value.trim();
+    let url = null;
+    try {
+      url = new URL(raw);
+      if (!/^https?:$/.test(url.protocol)) url = null;
+    } catch {
+      url = null;
+    }
+    if (!raw) {
+      hint.textContent = 'Pick a preset above or paste any OpenAI-compatible base URL, e.g. https://api.moonshot.ai/v1';
+      return;
+    }
+    if (!url) {
+      hint.textContent = 'That does not look like a valid http(s) URL.';
+      return;
+    }
+    const clean = raw.replace(/\/+$/, '');
+    const preset = providers().find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === clean);
+    if (preset?.keyUrl) {
+      hint.textContent = `You can create a key at ${preset.keyUrl} — requests go to ${clean}/chat/completions.`;
+    } else {
+      hint.textContent = `Requests will be sent to ${clean}/chat/completions (OpenAI-compatible chat completions).`;
+    }
+  }
+
+  function setModelOptions(models) {
+    currentPresetModels = models || [];
+    $('#modelList').innerHTML = currentPresetModels
+      .map((m) => `<option value="${escapeHtml(m)}"></option>`)
+      .join('');
+  }
+
+  function syncPresetSelectFromBaseUrl() {
+    const base = $('#setBaseUrl').value.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+    const match = providers().find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === base);
+    const sel = $('#setPreset');
+    if (match) {
+      sel.value = match.id;
+      setModelOptions(match.models);
+    } else {
+      sel.value = 'custom';
+    }
+  }
+
+  function fill(values) {
+    const presets = providers();
+    const sel = $('#setPreset');
+    sel.innerHTML = presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`).join('');
+
+    const s = values;
+    $('#providerDemo').checked = s.provider !== 'api';
+    $('#providerApi').checked = s.provider === 'api';
+    syncProviderUI();
+
+    const base = (s.baseUrl || '').trim().replace(/\/+$/, '');
+    const match = presets.find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === base);
+    sel.value = match ? match.id : 'custom';
+    setModelOptions(match?.models || []);
+
+    $('#setApiKey').value = s.apiKey || '';
+    $('#setApiKey').type = 'password';
+    $('#toggleKeyBtn').textContent = 'Show';
+    $('#setBaseUrl').value = s.baseUrl || getServerConfig()?.defaultBaseUrl || 'https://api.moonshot.ai/v1';
+    $('#setModel').value = s.model || getServerConfig()?.defaultModel || 'kimi-k2-turbo-preview';
+    $('#setSystemPrompt').value = s.systemPrompt || '';
+
+    $('#serverKeyNote').hidden = !getServerConfig()?.serverKey;
+    updateBaseUrlHint();
+  }
+
+  function open() {
+    fill(getSettings());
+    modal.hidden = false;
+    if ($('#providerApi').checked && !$('#setApiKey').value && !getServerConfig()?.serverKey) {
+      setTimeout(() => $('#setApiKey').focus(), 40);
+    }
+  }
+
+  function close() {
+    modal.hidden = true;
+  }
+
+  function defaults() {
+    const cfg = getServerConfig();
+    return {
+      provider: cfg?.serverKey ? 'api' : 'demo',
+      apiKey: '',
+      baseUrl: cfg?.defaultBaseUrl || 'https://api.moonshot.ai/v1',
+      model: cfg?.defaultModel || 'kimi-k2-turbo-preview',
+      systemPrompt: '',
+    };
+  }
+
+  function save() {
+    const cfg = getServerConfig();
+    const provider = $('#providerApi').checked ? 'api' : 'demo';
+    const apiKey = $('#setApiKey').value.trim();
+    const baseRaw = $('#setBaseUrl').value.trim();
+    const baseUrl = baseRaw.replace(/\/+$/, '') || cfg?.defaultBaseUrl || 'https://api.moonshot.ai/v1';
+    const model = $('#setModel').value.trim() || cfg?.defaultModel || 'kimi-k2-turbo-preview';
+    const systemPrompt = $('#setSystemPrompt').value.trim();
+
+    if (provider === 'api') {
+      if (!apiKey && !cfg?.serverKey) {
+        toast('Enter an API key, or switch to Demo mode.');
+        $('#setApiKey').focus();
+        return;
+      }
+      try {
+        const u = new URL(baseUrl);
+        if (!/^https?:$/.test(u.protocol)) throw new Error('protocol');
+      } catch {
+        toast('Base URL must be a valid http(s) URL, e.g. https://api.moonshot.ai/v1');
+        $('#setBaseUrl').focus();
+        return;
+      }
+      if (!model) {
+        toast('Choose a model name.');
+        $('#setModel').focus();
+        return;
+      }
+    }
+
+    const next = { ...getSettings(), provider, apiKey, baseUrl, model, systemPrompt };
+    setSettings(next);
+    onChange(next);
+    close();
+    const usingApi = provider === 'api' && Boolean(apiKey || cfg?.serverKey);
+    toast(usingApi ? `Connected · ${model}` : 'Demo mode enabled — offline templates');
+  }
+
+  /* ---- events ---- */
+
+  $('#settingsClose').addEventListener('click', close);
+  $('#settingsCancel').addEventListener('click', close);
+  $('#settingsSave').addEventListener('click', save);
+
+  modal.addEventListener('mousedown', (e) => {
+    if (e.target === modal) close();
+  });
+
+  modal.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('input')) {
+      e.preventDefault();
+      save();
+    }
+  });
+
+  $('#settingsReset').addEventListener('click', () => {
+    fill(defaults());
+    toast('Defaults restored — click “Save settings” to apply.');
+  });
+
+  $('#providerDemo').addEventListener('change', syncProviderUI);
+  $('#providerApi').addEventListener('change', syncProviderUI);
+
+  $('#toggleKeyBtn').addEventListener('click', () => {
+    const input = $('#setApiKey');
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    $('#toggleKeyBtn').textContent = show ? 'Hide' : 'Show';
+    input.focus();
+  });
+
+  $('#setPreset').addEventListener('change', (e) => {
+    const preset = providers().find((p) => p.id === e.target.value);
+    if (!preset) return;
+    setModelOptions(preset.models);
+    if (preset.baseUrl) $('#setBaseUrl').value = preset.baseUrl;
+    if (currentPresetModels.length) {
+      const cur = $('#setModel').value.trim();
+      if (!currentPresetModels.includes(cur)) $('#setModel').value = currentPresetModels[0];
+    }
+    updateBaseUrlHint();
+  });
+
+  $('#setBaseUrl').addEventListener('input', () => {
+    syncPresetSelectFromBaseUrl();
+    updateBaseUrlHint();
+  });
+
+  return { open, close, isOpen: () => !modal.hidden };
+}
