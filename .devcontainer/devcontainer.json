@@ -17,7 +17,9 @@
       "onAutoForward": "openPreview"
     }
   },
-  "postStartCommand": "nohup bash -lc 'cd /workspaces/X- && npm start' > /tmp/ximi.log 2>&1 &",
+  "postCreateCommand": "bash .devcontainer/start.sh",
+  "postStartCommand": "bash .devcontainer/start.sh",
+  "postAttachCommand": "bash .devcontainer/start.sh",
   "customizations": {
     "vscode": {
       "extensions": ["dbaeumer.vscode-eslint", "esbenp.prettier-vscode"]
