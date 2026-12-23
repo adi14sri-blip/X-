@@ -13,7 +13,32 @@ const LS_ACTIVE = 'ximi.active.v2';
 const LS_SETTINGS = 'ximi.settings.v2';
 const DEFAULT_SETTINGS = { provider: 'demo', apiKey: '', baseUrl: '', model: '', systemPrompt: '', theme: 'light' };
 const FALLBACK_BASE_URL = 'https://integrate.api.nvidia.com/v1';
-const FALLBACK_MODEL = 'moonshotai/kimi-k2-instruct';
+const FALLBACK_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+// Older curated NVIDIA NIM ids — replaced by the current live catalogue.
+const LEGACY_NVIDIA_MODELS = new Set([
+  'moonshotai/kimi-k2-instruct',
+  'moonshotai/kimi-k2-instruct-0905',
+  'deepseek-ai/deepseek-v3.1',
+  'deepseek-ai/deepseek-r1',
+  'deepseek-ai/deepseek-r1-distill-qwen-32b',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3-235b-a22b',
+  'qwen/qwen2.5-coder-32b-instruct',
+  'qwen/qwq-32b',
+  'meta/llama-4-maverick-17b-128e-instruct',
+  'meta/llama-4-scout-17b-16e-instruct',
+  'meta/llama-3.3-70b-instruct',
+  'meta/llama-3.1-405b-instruct',
+  'meta/llama-3.1-70b-instruct',
+  'nvidia/llama-3.3-nemotron-super-49b-v1.5',
+  'nvidia/llama-3.1-nemotron-ultra-253b-v1',
+  'nvidia/llama-3.1-nemotron-70b-instruct',
+  'mistralai/mistral-large-2-instruct',
+  'mistralai/mixtral-8x22b-instruct-v0.1',
+  'mistralai/codestral-22b-instruct-v0.1',
+  'google/gemma-3-27b-it',
+]);
 
 let serverConfig = null;
 let hadSavedSettings = false;
@@ -695,7 +720,7 @@ async function fetchModelList(baseUrl, apiKey) {
   const res = await fetch('/api/models', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ baseUrl, apiKey }),
+    body: JSON.stringify({ baseUrl, apiKey, chatOnly: true }),
   });
   let data = null;
   try {
@@ -908,6 +933,21 @@ async function init() {
     if (serverConfig.serverKey && !hadSavedSettings) {
       settings.provider = 'api';
       saveSettings();
+    }
+    // Saved NVIDIA settings from older builds may point at retired model ids.
+    if (/integrate\.api\.nvidia\.com/i.test(normalizeBase(settings.baseUrl))) {
+      let chatsChanged = false;
+      if (LEGACY_NVIDIA_MODELS.has(settings.model)) {
+        settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
+        saveSettings();
+      }
+      for (const c of chats) {
+        if (c.model && LEGACY_NVIDIA_MODELS.has(c.model)) {
+          c.model = settings.model;
+          chatsChanged = true;
+        }
+      }
+      if (chatsChanged) saveChats(true);
     }
   } else {
     if (!settings.baseUrl) settings.baseUrl = FALLBACK_BASE_URL;

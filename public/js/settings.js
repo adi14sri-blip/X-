@@ -8,7 +8,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
 
   const providers = () => getServerConfig()?.providers || [];
   const defaultBase = () => getServerConfig()?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1';
-  const defaultModel = () => getServerConfig()?.defaultModel || 'moonshotai/kimi-k2-instruct';
+  const defaultModel = () => getServerConfig()?.defaultModel || 'nvidia/nemotron-3.5-lightning-30b-a3b';
 
   function syncProviderUI() {
     const api = $('#providerApi').checked;
@@ -117,7 +117,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
       provider: cfg?.serverKey ? 'api' : 'demo',
       apiKey: '',
       baseUrl: cfg?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1',
-      model: cfg?.defaultModel || 'moonshotai/kimi-k2-instruct',
+      model: cfg?.defaultModel || 'nvidia/nemotron-3.5-lightning-30b-a3b',
       systemPrompt: '',
     };
   }
@@ -128,7 +128,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     const apiKey = $('#setApiKey').value.trim();
     const baseRaw = $('#setBaseUrl').value.trim();
     const baseUrl = baseRaw.replace(/\/+$/, '') || cfg?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1';
-    const model = $('#setModel').value.trim() || cfg?.defaultModel || 'moonshotai/kimi-k2-instruct';
+    const model = $('#setModel').value.trim() || cfg?.defaultModel || 'nvidia/nemotron-3.5-lightning-30b-a3b';
     const systemPrompt = $('#setSystemPrompt').value.trim();
 
     if (provider === 'api') {

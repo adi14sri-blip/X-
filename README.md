@@ -6,7 +6,7 @@
 
 ## Features
 
-- **NVIDIA NIM out of the box** — default base URL `https://integrate.api.nvidia.com/v1` with a curated starter list (Kimi K2, DeepSeek, GPT-OSS, Qwen, Llama, Nemotron, Mistral, Gemma) and a **live model list** fetched from `GET /v1/models` with your key.
+- **NVIDIA NIM out of the box** — default base URL `https://integrate.api.nvidia.com/v1`, default model `nvidia/nemotron-3.5-lightning-30b-a3b`, and a **live model list** fetched from `GET /v1/models` with your key (embedding/guard/rerank models are filtered out automatically).
 - **Full model picker in chat** — click the model pill in the top bar or the model button in the composer to open the picker: search, browse every model the endpoint offers, refresh the live list, and switch models per chat. Each chat remembers its own model; new chats use the last picked model.
 - **Kimi-style chat UI** — collapsible sidebar with chat history (Today / Yesterday / Previous 7 days / Previous 30 days / Older), search, rename, delete, and `⌘/Ctrl+K` for a new chat.
 - **Streaming answers** — replies render live as Markdown (headings, lists, task lists, tables, blockquotes, links, inline code, fenced code blocks with a Copy button). Thinking/reasoning output from reasoning models (e.g. DeepSeek R1, QwQ) is shown in a collapsible panel.
@@ -23,15 +23,15 @@
 3. Click the model pill (top bar) or the model button (composer) to open the **model picker**. With a valid key it loads the live list from `https://integrate.api.nvidia.com/v1/models`; use the search box, pick a model, and chat.
 4. In Settings you can also click **Load list** next to the Model field to autocomplete from the live list, or switch the preset to Moonshot/Kimi, OpenAI or Custom.
 
-Models shown in the curated starter list (the live list is authoritative for your account):
+Models shown in the curated starter list (the live list from your account is authoritative and overwrites the suggestions once loaded):
 
-- `moonshotai/kimi-k2-instruct` (default), `moonshotai/kimi-k2-instruct-0905`
-- `deepseek-ai/deepseek-v3.1`, `deepseek-ai/deepseek-r1`, `deepseek-ai/deepseek-r1-distill-qwen-32b`
-- `openai/gpt-oss-120b`, `openai/gpt-oss-20b`
-- `qwen/qwen3-235b-a22b`, `qwen/qwen2.5-coder-32b-instruct`, `qwen/qwq-32b`
-- `meta/llama-4-maverick-17b-128e-instruct`, `meta/llama-4-scout-17b-16e-instruct`, `meta/llama-3.3-70b-instruct`, `meta/llama-3.1-405b-instruct`, `meta/llama-3.1-70b-instruct`
-- `nvidia/llama-3.3-nemotron-super-49b-v1.5`, `nvidia/llama-3.1-nemotron-ultra-253b-v1`, `nvidia/llama-3.1-nemotron-70b-instruct`
-- `mistralai/mistral-large-2-instruct`, `mistralai/mixtral-8x22b-instruct-v0.1`, `mistralai/codestral-22b-instruct-v0.1`, `google/gemma-3-27b-it`
+- `nvidia/nemotron-3.5-lightning-30b-a3b` (default — fast, reasoning), `nvidia/nemotron-3-ultra-550b-a55b`, `poolside/laguna-xs-2.1`
+- `moonshotai/kimi-k3.1-pro`
+- `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3.5-decision-8b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, `nvidia/cosmos-reason2-8b`
+- `qwen/qwen4-35b-a3b`, `z-ai/glm-5.3-flash`, `minimaxai/minimax-m3.1-flash`, `stepfun-ai/step-5-preview`
+- `thinkingmachines/inkling-2-mini`, `thinkingmachines/inkling-2-small`, `bigcode/starcoder2-15b`, `google/gemma-3-12b-it`, `google/gemma-3-4b-it`
+
+NVIDIA's catalogue changes over time — the live list fetched with your key is what matters, and older saved model ids are migrated to the current default automatically.
 
 ## Modes
 
@@ -65,9 +65,9 @@ Environment variables (all optional):
 | `NVIDIA_API_KEY` | NVIDIA NIM key (`nvapi-…`). `NVIDIA_NIM_API_KEY` is also accepted. Makes API mode active without typing the key in each browser |
 | `XIMI_API_KEY` | Generic server-side key fallback. `KIMI_API_KEY`, `MOONSHOT_API_KEY` and `OPENAI_API_KEY` are also accepted |
 | `XIMI_BASE_URL` | Default base URL (default `https://integrate.api.nvidia.com/v1`; follows the env key if it is a Moonshot/OpenAI key) |
-| `XIMI_MODEL` | Default model (default `moonshotai/kimi-k2-instruct` for NVIDIA NIM) |
+| `XIMI_MODEL` | Default model (default `nvidia/nemotron-3.5-lightning-30b-a3b` for NVIDIA NIM) |
 
-Never commit real keys. In a Codespace, add the key as a secret/environment variable (e.g. `NVIDIA_API_KEY`) or paste it into Settings in the browser.
+Never commit real keys. Locally, put secrets in `~/.ximi.env` or a repo-root `.env` file (both are loaded automatically on server start and git-ignored; real environment variables win). In a Codespace, add `NVIDIA_API_KEY` as a Codespaces secret, or put it in `~/.ximi.env` inside the Codespace.
 
 ## GitHub Codespaces
 
@@ -95,7 +95,7 @@ public/js/util.js       Small helpers
 
 - `GET /api/health` → `{ ok, app, version, mode, time }`
 - `GET /api/config` → `{ app, version, serverKey, defaultBaseUrl, defaultModel, defaultProvider, systemPrompt, providers }`
-- `POST /api/models` with `{ baseUrl, apiKey? }` → `{ models: ["…"], source, count }` — proxies `GET {baseUrl}/models` with the key (or the server key).
+- `POST /api/models` with `{ baseUrl, apiKey?, chatOnly? }` → `{ models: ["…"], source, count }` — proxies `GET {baseUrl}/models` with the key (or the server key); `chatOnly: true` drops embedding/rerank/guard/detection models.
 - `POST /api/chat` with `{ messages: [{ role: "user" | "assistant", content }], provider: "demo" | "api", apiKey?, baseUrl?, model?, systemPrompt? }` → `text/event-stream` with `data:` frames:
   - `{ type: "meta", mode, model }`
   - `{ type: "reasoning", text }`

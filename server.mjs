@@ -6,12 +6,37 @@
 
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDemoReply } from './lib/demo.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// Optional local secrets file (never committed): ~/.ximi.env or repo .env.
+// Existing environment variables always win.
+function loadEnvFile(file) {
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (!m || process.env[m[1]] !== undefined) continue;
+    let value = m[2];
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    process.env[m[1]] = value;
+  }
+}
+loadEnvFile(path.join(os.homedir(), '.ximi.env'));
+loadEnvFile(path.join(__dirname, '.env'));
+
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const APP_VERSION = '2.1.0';
@@ -38,7 +63,7 @@ function pickDefaultModel(baseUrl) {
   if (process.env.XIMI_MODEL) return process.env.XIMI_MODEL;
   if (/api\.openai\.com/i.test(baseUrl)) return 'gpt-4o-mini';
   if (/moonshot\.(ai|cn)/i.test(baseUrl)) return 'kimi-k2-turbo-preview';
-  return 'moonshotai/kimi-k2-instruct';
+  return 'nvidia/nemotron-3.5-lightning-30b-a3b';
 }
 
 const DEFAULT_MODEL = pickDefaultModel(DEFAULT_BASE_URL);
@@ -52,28 +77,24 @@ const PROVIDERS = [
     keyPlaceholder: 'nvapi-…',
     liveModels: true,
     models: [
-      'moonshotai/kimi-k2-instruct',
-      'moonshotai/kimi-k2-instruct-0905',
-      'deepseek-ai/deepseek-v3.1',
-      'deepseek-ai/deepseek-r1',
-      'deepseek-ai/deepseek-r1-distill-qwen-32b',
-      'openai/gpt-oss-120b',
-      'openai/gpt-oss-20b',
-      'qwen/qwen3-235b-a22b',
-      'qwen/qwen2.5-coder-32b-instruct',
-      'qwen/qwq-32b',
-      'meta/llama-4-maverick-17b-128e-instruct',
-      'meta/llama-4-scout-17b-16e-instruct',
-      'meta/llama-3.3-70b-instruct',
-      'meta/llama-3.1-405b-instruct',
-      'meta/llama-3.1-70b-instruct',
-      'nvidia/llama-3.3-nemotron-super-49b-v1.5',
-      'nvidia/llama-3.1-nemotron-ultra-253b-v1',
-      'nvidia/llama-3.1-nemotron-70b-instruct',
-      'mistralai/mistral-large-2-instruct',
-      'mistralai/mixtral-8x22b-instruct-v0.1',
-      'mistralai/codestral-22b-instruct-v0.1',
-      'google/gemma-3-27b-it',
+      'nvidia/nemotron-3.5-lightning-30b-a3b',
+      'nvidia/nemotron-3-ultra-550b-a55b',
+      'poolside/laguna-xs-2.1',
+      'moonshotai/kimi-k3.1-pro',
+      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      'nvidia/nemotron-3.5-bolt-e4b',
+      'nvidia/nemotron-3.5-decision-8b',
+      'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+      'nvidia/cosmos-reason2-8b',
+      'qwen/qwen4-35b-a3b',
+      'z-ai/glm-5.3-flash',
+      'minimaxai/minimax-m3.1-flash',
+      'stepfun-ai/step-5-preview',
+      'thinkingmachines/inkling-2-mini',
+      'thinkingmachines/inkling-2-small',
+      'bigcode/starcoder2-15b',
+      'google/gemma-3-12b-it',
+      'google/gemma-3-4b-it',
     ],
   },
   {
@@ -424,7 +445,11 @@ function friendlyUpstreamError(status, detail, baseUrl) {
   return `${hints[status] || 'The provider returned an error.'} (HTTP ${status})${detail ? ` — ${detail}` : ''}`;
 }
 
-function parseModelList(json) {
+// Embedding / reranking / guard / detection models are not chat models.
+const NON_CHAT_MODEL_RE =
+  /(embed|rerank|retriev|clip|guard|detector|moderation|whisper|transcribe|speech|tts|pii|decider|calibration|translate)/i;
+
+function parseModelList(json, { chatOnly = false } = {}) {
   let list = [];
   if (Array.isArray(json)) list = json;
   else if (Array.isArray(json?.data)) list = json.data;
@@ -437,6 +462,7 @@ function parseModelList(json) {
     const raw = typeof item === 'string' ? item : item?.id || item?.name || item?.model || item?.model_name;
     const id = typeof raw === 'string' ? raw.trim().replace(/^models\//, '') : '';
     if (!id || id.length > 160 || seen.has(id)) continue;
+    if (chatOnly && NON_CHAT_MODEL_RE.test(id)) continue;
     seen.add(id);
     ids.push(id);
     if (ids.length >= 500) break;
@@ -502,7 +528,7 @@ async function handleModels(req, res) {
     return sendJson(res, 502, { error: 'The provider returned an unexpected response for the model list.' });
   }
 
-  const models = parseModelList(json);
+  const models = parseModelList(json, { chatOnly: body.chatOnly === true });
   return sendJson(res, 200, { models, source: baseUrl, count: models.length });
 }
 
