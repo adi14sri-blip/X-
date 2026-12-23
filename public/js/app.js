@@ -874,9 +874,29 @@ $('#themeBtn').addEventListener('click', toggleTheme);
 $('#exportBtn').addEventListener('click', exportChat);
 $('#modelPill').addEventListener('click', () => modelPickerCtl.open());
 $('#composerModel').addEventListener('click', () => modelPickerCtl.open());
-for (const id of ['#settingsBtn', '#modeCard', '#demoHintBtn']) {
+for (const id of ['#settingsBtn', '#modeCard']) {
   $(id).addEventListener('click', () => settingsCtl.open());
 }
+$('#demoHintBtn').addEventListener('click', () => {
+  if (!serverConfig?.serverKey) {
+    settingsCtl.open();
+    return;
+  }
+  const legacy = LEGACY_NVIDIA_MODELS.has(settings.model);
+  if (!settings.model || legacy) settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
+  settings.provider = 'api';
+  saveSettings();
+  prevModel = settings.model;
+  const chat = activeChat();
+  if (chat && !chat.model) {
+    chat.model = settings.model;
+    saveChats();
+  }
+  updateModeUI();
+  updateComposerState();
+  if (modelPickerCtl.isOpen()) modelPickerCtl.render();
+  toast(`Connected · ${shortenMiddle(chatModel(), 34)}`);
+});
 
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
