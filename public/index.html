@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Ximi — reverse engineering workbench for the Kimi desktop distribution" />
+  <title>Ximi — Kimi RE Workbench</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%23ff5b9a'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 18l28 28M46 18L18 46' stroke='white' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-orb orb-a" aria-hidden="true"></div>
+  <div class="bg-orb orb-b" aria-hidden="true"></div>
+
+  <div id="app">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="Ximi home">
+        <div class="brand-mark">X</div>
+        <div>
+          <div class="brand-name">Ximi</div>
+          <div class="brand-sub">Kimi RE workbench</div>
+        </div>
+      </a>
+
+      <div class="nav-label">Workspace</div>
+      <nav id="nav" class="nav">
+        <button class="nav-item" data-view="overview">
+          <svg viewBox="0 0 24 24"><path d="M4 13h6V4H4v9zm0 7h6v-4H4v4zm10 0h6v-9h-6v9zm0-16v4h6V4h-6z"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="binaries">
+          <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>
+          <span>Binaries</span>
+          <span class="nav-count" id="nav-binaries">2</span>
+        </button>
+        <button class="nav-item" data-view="functions">
+          <svg viewBox="0 0 24 24"><path d="M8 4c-2 0-2 2-2 4s0 3-2 3v2c2 0 2 1 2 3s0 4 2 4M16 4c2 0 2 2 2 4s0 3 2 3v2c-2 0-2 1-2 3s0 4-2 4M9 12h6"/></svg>
+          <span>Functions</span>
+          <span class="nav-count" id="nav-functions">9</span>
+        </button>
+        <button class="nav-item" data-view="asar">
+          <svg viewBox="0 0 24 24"><path d="M4 7l8-4 8 4-8 4-8-4zm0 5l8 4 8-4M4 17l8 4 8-4"/></svg>
+          <span>app.asar</span>
+          <span class="nav-count" id="nav-asar">1953</span>
+        </button>
+        <button class="nav-item" data-view="report">
+          <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6V3zm9 0v5h4M9 13h7M9 17h7M9 9h3"/></svg>
+          <span>Report</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+      <div class="side-card">
+        <div class="side-card-row"><span class="pulse"></span><span class="side-card-title">Kimi 3.2.25</span></div>
+        <div class="side-card-meta">AArch64 · Mach-O</div>
+        <div class="side-card-meta">Ghidra headless</div>
+      </div>
+      <div class="sidebar-foot">Ximi v1.0 · local workspace</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="crumbs">
+          <span>Workspace</span>
+          <span class="sep">/</span>
+          <span id="crumb-view" class="crumb-current">Overview</span>
+          <span class="sep">/</span>
+          <span>Kimi 3.2.25</span>
+        </div>
+        <div class="top-actions">
+          <span class="status-pill"><span class="pulse"></span>Analysis complete</span>
+          <a class="btn btn-primary" href="/api/report.md" download>Export report</a>
+        </div>
+      </header>
+
+      <div id="content" class="content">
+        <div class="loading-state">
+          <div class="spinner"></div>
+          <span>Loading Ximi workspace…</span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "ximi",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ximi — reverse engineering workbench for the Kimi desktop distribution",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "scan:asar": "node scripts/scan-asar.mjs",
+    "ghidra": "bash scripts/run-ghidra.sh"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
