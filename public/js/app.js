@@ -6,11 +6,14 @@ import { emptyStateHtml, conversationHtml, messageHtml } from './render.js';
 import { createSettingsController } from './settings.js';
 import { createSidebar } from './sidebar.js';
 import { createAttachments } from './attachments.js';
+import { createModelPicker } from './modelpicker.js';
 
 const LS_CHATS = 'ximi.chats.v2';
 const LS_ACTIVE = 'ximi.active.v2';
 const LS_SETTINGS = 'ximi.settings.v2';
 const DEFAULT_SETTINGS = { provider: 'demo', apiKey: '', baseUrl: '', model: '', systemPrompt: '', theme: 'light' };
+const FALLBACK_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+const FALLBACK_MODEL = 'moonshotai/kimi-k2-instruct';
 
 let serverConfig = null;
 let hadSavedSettings = false;
@@ -19,6 +22,7 @@ let activeId = null;
 let settings = { ...DEFAULT_SETTINGS };
 let streaming = null; // { chatId, msgId, controller }
 let ui = { sidebarOpen: true };
+let prevModel = '';
 
 const appEl = $('#app');
 const chatInner = $('#chatInner');
@@ -80,6 +84,7 @@ function loadLocal() {
         .map((c) => ({
           id: c.id,
           title: typeof c.title === 'string' && c.title ? c.title : 'New chat',
+          model: typeof c.model === 'string' ? c.model : '',
           createdAt: Number(c.createdAt) || Date.now(),
           updatedAt: Number(c.updatedAt) || Date.now(),
           messages: c.messages
@@ -116,6 +121,7 @@ function serializeState() {
     chats.map((c) => ({
       id: c.id,
       title: c.title,
+      model: c.model || '',
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
       messages: c.messages
@@ -173,9 +179,29 @@ function usingApi() {
   return settings.provider === 'api' && Boolean(settings.apiKey.trim() || serverConfig?.serverKey);
 }
 
-function modelLabel() {
+const normalizeBase = (url) =>
+  String(url || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '');
+
+function currentBaseUrl() {
+  return normalizeBase(settings.baseUrl || serverConfig?.defaultBaseUrl || FALLBACK_BASE_URL);
+}
+
+function currentProvider() {
+  const base = currentBaseUrl();
+  return (serverConfig?.providers || []).find((p) => p.baseUrl && normalizeBase(p.baseUrl) === base) || null;
+}
+
+// Each chat remembers the model it was started with; new chats use settings.model.
+function chatModel(chat = activeChat()) {
+  return (chat?.model || settings.model || serverConfig?.defaultModel || FALLBACK_MODEL).trim();
+}
+
+function modelLabel(chat = activeChat()) {
   if (!usingApi()) return 'Demo mode';
-  return (settings.model || serverConfig?.defaultModel || 'model').trim();
+  return chatModel(chat);
 }
 
 function modelHost() {
@@ -189,15 +215,19 @@ function modelHost() {
 
 function updateModeUI() {
   const api = usingApi();
-  const label = modelLabel();
+  const chat = activeChat();
+  const label = modelLabel(chat);
+  const provider = currentProvider();
   $('#modeTitle').textContent = api ? label : 'Demo mode';
-  $('#modeSub').textContent = api ? `Connected · ${modelHost()}` : 'Offline templates · click to connect a model';
+  $('#modeSub').textContent = api
+    ? `Connected · ${provider ? provider.label.split(' (')[0] : modelHost()}`
+    : 'Offline templates · click to connect a model';
   $('#modeDot').classList.toggle('api', api);
   $('#pillDot').classList.toggle('api', api);
-  $('#modelPillText').textContent = api ? label : 'Demo mode';
-  $('#modelPill').title = api ? `${label} · ${settings.baseUrl}` : 'Demo mode — click to connect a model';
-  $('#composerModelText').textContent = api ? shortenMiddle(label, 20) : 'Demo';
-  $('#composerModel').title = api ? `${label} · ${settings.baseUrl}` : 'Demo mode — click to connect a model';
+  $('#modelPillText').textContent = api ? shortenMiddle(label, 30) : 'Demo mode';
+  $('#modelPill').title = api ? `Model: ${label} · ${settings.baseUrl} — click to switch model` : 'Demo mode — click to pick a model or connect a key';
+  $('#composerModelText').textContent = api ? shortenMiddle(label, 20) : 'Demo mode';
+  $('#composerModel').title = api ? `Model: ${label} · click to switch` : 'Demo mode — click to pick a model or connect a key';
   const hint = $('#demoHintBtn');
   hint.hidden = api;
   if (!api) {
@@ -433,7 +463,7 @@ async function runAssistant(chat, assistantMsg) {
     provider: usingApi() ? 'api' : 'demo',
     apiKey: settings.apiKey.trim(),
     baseUrl: settings.baseUrl.trim() || serverConfig?.defaultBaseUrl || '',
-    model: (settings.model || serverConfig?.defaultModel || '').trim(),
+    model: chatModel(chat),
     systemPrompt: settings.systemPrompt.trim(),
   };
 
@@ -529,7 +559,14 @@ async function sendMessage(textOverride) {
 
   let chat = activeChat();
   if (!chat) {
-    chat = { id: uid(), title: 'New chat', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    chat = {
+      id: uid(),
+      title: 'New chat',
+      model: (settings.model || serverConfig?.defaultModel || FALLBACK_MODEL).trim(),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      messages: [],
+    };
     chats.unshift(chat);
     activeId = chat.id;
   }
@@ -548,7 +585,7 @@ async function sendMessage(textOverride) {
     role: 'assistant',
     content: '',
     reasoning: '',
-    model: modelLabel(),
+    model: usingApi() ? chatModel(chat) : 'Demo mode',
     mode: usingApi() ? 'api' : 'demo',
     createdAt: now + 1,
     streaming: true,
@@ -586,7 +623,7 @@ async function regenerate(msgId) {
     role: 'assistant',
     content: '',
     reasoning: '',
-    model: modelLabel(),
+    model: usingApi() ? chatModel(chat) : 'Demo mode',
     mode: usingApi() ? 'api' : 'demo',
     createdAt: Date.now(),
     streaming: true,
@@ -654,6 +691,39 @@ const attachmentsCtl = createAttachments({
   isBusy: () => Boolean(streaming),
 });
 
+async function fetchModelList(baseUrl, apiKey) {
+  const res = await fetch('/api/models', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baseUrl, apiKey }),
+  });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* ignore */
+  }
+  if (!res.ok) throw new Error(data?.error || `Could not load models (HTTP ${res.status}).`);
+  return Array.isArray(data?.models) ? data.models : [];
+}
+
+function applyModelChoice(model) {
+  const clean = String(model || '').trim();
+  if (!clean) return;
+  settings.model = clean;
+  saveSettings();
+  const chat = activeChat();
+  if (chat) {
+    chat.model = clean;
+    saveChats();
+  }
+  prevModel = clean;
+  updateModeUI();
+  updateComposerState();
+  if (usingApi()) toast(`Model: ${shortenMiddle(clean, 34)}`);
+  else toast(`Saved ${shortenMiddle(clean, 30)} — connect an API key to use it`);
+}
+
 const settingsCtl = createSettingsController({
   getSettings: () => settings,
   setSettings: (next) => {
@@ -661,11 +731,29 @@ const settingsCtl = createSettingsController({
     saveSettings();
   },
   getServerConfig: () => serverConfig,
-  onChange: () => {
+  onChange: (next) => {
+    const chat = activeChat();
+    if (chat && next.model && next.model !== prevModel) {
+      chat.model = next.model;
+      saveChats();
+    }
+    prevModel = next.model;
     updateModeUI();
     updateComposerState();
   },
+  fetchModels: fetchModelList,
   toast,
+});
+
+const modelPickerCtl = createModelPicker({
+  getSettings: () => settings,
+  getServerConfig: () => serverConfig,
+  getActiveChatModel: () => chatModel(),
+  isUsingApi: usingApi,
+  onSelect: applyModelChoice,
+  fetchModels: fetchModelList,
+  toast,
+  openSettings: () => settingsCtl.open(),
 });
 
 /* ------------------------------------------------------------------ */
@@ -759,7 +847,9 @@ $('#sidebarOverlay').addEventListener('click', () => {
 });
 $('#themeBtn').addEventListener('click', toggleTheme);
 $('#exportBtn').addEventListener('click', exportChat);
-for (const id of ['#settingsBtn', '#modelPill', '#composerModel', '#modeCard', '#demoHintBtn']) {
+$('#modelPill').addEventListener('click', () => modelPickerCtl.open());
+$('#composerModel').addEventListener('click', () => modelPickerCtl.open());
+for (const id of ['#settingsBtn', '#modeCard', '#demoHintBtn']) {
   $(id).addEventListener('click', () => settingsCtl.open());
 }
 
@@ -770,6 +860,10 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
+    if (modelPickerCtl.isOpen()) {
+      modelPickerCtl.close();
+      return;
+    }
     if (settingsCtl.isOpen()) {
       settingsCtl.close();
       return;
@@ -809,16 +903,19 @@ async function init() {
   }
 
   if (serverConfig) {
-    if (!settings.baseUrl) settings.baseUrl = serverConfig.defaultBaseUrl || 'https://api.moonshot.ai/v1';
-    if (!settings.model) settings.model = serverConfig.defaultModel || 'kimi-k2-turbo-preview';
+    if (!settings.baseUrl) settings.baseUrl = serverConfig.defaultBaseUrl || FALLBACK_BASE_URL;
+    if (!settings.model) settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
     if (serverConfig.serverKey && !hadSavedSettings) {
       settings.provider = 'api';
       saveSettings();
     }
   } else {
+    if (!settings.baseUrl) settings.baseUrl = FALLBACK_BASE_URL;
+    if (!settings.model) settings.model = FALLBACK_MODEL;
     toast('Could not reach the Ximi server — check that it is running.');
   }
 
+  prevModel = settings.model;
   updateModeUI();
   updateComposerState();
   if (isDesktop()) promptEl.focus({ preventScroll: true });

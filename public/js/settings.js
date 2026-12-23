@@ -2,11 +2,13 @@
 
 import { $, escapeHtml } from './util.js';
 
-export function createSettingsController({ getSettings, setSettings, getServerConfig, onChange, toast }) {
+export function createSettingsController({ getSettings, setSettings, getServerConfig, onChange, fetchModels, toast }) {
   const modal = $('#settingsModal');
   let currentPresetModels = [];
 
   const providers = () => getServerConfig()?.providers || [];
+  const defaultBase = () => getServerConfig()?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1';
+  const defaultModel = () => getServerConfig()?.defaultModel || 'moonshotai/kimi-k2-instruct';
 
   function syncProviderUI() {
     const api = $('#providerApi').checked;
@@ -14,6 +16,10 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     $('#providerApiCard').classList.toggle('selected', api);
     $('#apiFields').classList.toggle('disabled', !api);
     $('#apiFields').setAttribute('aria-hidden', api ? 'false' : 'true');
+  }
+
+  function updateKeyPlaceholder(preset) {
+    $('#setApiKey').placeholder = preset?.keyPlaceholder || 'API key';
   }
 
   function updateBaseUrlHint() {
@@ -27,7 +33,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
       url = null;
     }
     if (!raw) {
-      hint.textContent = 'Pick a preset above or paste any OpenAI-compatible base URL, e.g. https://api.moonshot.ai/v1';
+      hint.textContent = `Pick a preset above or paste any OpenAI-compatible base URL, e.g. ${defaultBase()}`;
       return;
     }
     if (!url) {
@@ -37,7 +43,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     const clean = raw.replace(/\/+$/, '');
     const preset = providers().find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === clean);
     if (preset?.keyUrl) {
-      hint.textContent = `You can create a key at ${preset.keyUrl} — requests go to ${clean}/chat/completions.`;
+      hint.textContent = `Get a key at ${preset.keyUrl} — requests go to ${clean}/chat/completions and models are listed from ${clean}/models.`;
     } else {
       hint.textContent = `Requests will be sent to ${clean}/chat/completions (OpenAI-compatible chat completions).`;
     }
@@ -45,9 +51,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
 
   function setModelOptions(models) {
     currentPresetModels = models || [];
-    $('#modelList').innerHTML = currentPresetModels
-      .map((m) => `<option value="${escapeHtml(m)}"></option>`)
-      .join('');
+    $('#modelList').innerHTML = currentPresetModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
   }
 
   function syncPresetSelectFromBaseUrl() {
@@ -57,8 +61,10 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     if (match) {
       sel.value = match.id;
       setModelOptions(match.models);
+      updateKeyPlaceholder(match);
     } else {
       sel.value = 'custom';
+      updateKeyPlaceholder(null);
     }
   }
 
@@ -76,13 +82,18 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     const match = presets.find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === base);
     sel.value = match ? match.id : 'custom';
     setModelOptions(match?.models || []);
+    updateKeyPlaceholder(match);
 
     $('#setApiKey').value = s.apiKey || '';
     $('#setApiKey').type = 'password';
     $('#toggleKeyBtn').textContent = 'Show';
-    $('#setBaseUrl').value = s.baseUrl || getServerConfig()?.defaultBaseUrl || 'https://api.moonshot.ai/v1';
-    $('#setModel').value = s.model || getServerConfig()?.defaultModel || 'kimi-k2-turbo-preview';
+    $('#setBaseUrl').value = s.baseUrl || defaultBase();
+    $('#setBaseUrl').placeholder = defaultBase();
+    $('#setModel').value = s.model || defaultModel();
+    $('#setModel').placeholder = defaultModel();
     $('#setSystemPrompt').value = s.systemPrompt || '';
+    $('#loadModelsBtn').disabled = false;
+    $('#loadModelsBtn').textContent = 'Load list';
 
     $('#serverKeyNote').hidden = !getServerConfig()?.serverKey;
     updateBaseUrlHint();
@@ -105,8 +116,8 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     return {
       provider: cfg?.serverKey ? 'api' : 'demo',
       apiKey: '',
-      baseUrl: cfg?.defaultBaseUrl || 'https://api.moonshot.ai/v1',
-      model: cfg?.defaultModel || 'kimi-k2-turbo-preview',
+      baseUrl: cfg?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1',
+      model: cfg?.defaultModel || 'moonshotai/kimi-k2-instruct',
       systemPrompt: '',
     };
   }
@@ -116,8 +127,8 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     const provider = $('#providerApi').checked ? 'api' : 'demo';
     const apiKey = $('#setApiKey').value.trim();
     const baseRaw = $('#setBaseUrl').value.trim();
-    const baseUrl = baseRaw.replace(/\/+$/, '') || cfg?.defaultBaseUrl || 'https://api.moonshot.ai/v1';
-    const model = $('#setModel').value.trim() || cfg?.defaultModel || 'kimi-k2-turbo-preview';
+    const baseUrl = baseRaw.replace(/\/+$/, '') || cfg?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1';
+    const model = $('#setModel').value.trim() || cfg?.defaultModel || 'moonshotai/kimi-k2-instruct';
     const systemPrompt = $('#setSystemPrompt').value.trim();
 
     if (provider === 'api') {
@@ -130,7 +141,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
         const u = new URL(baseUrl);
         if (!/^https?:$/.test(u.protocol)) throw new Error('protocol');
       } catch {
-        toast('Base URL must be a valid http(s) URL, e.g. https://api.moonshot.ai/v1');
+        toast('Base URL must be a valid http(s) URL, e.g. https://integrate.api.nvidia.com/v1');
         $('#setBaseUrl').focus();
         return;
       }
@@ -149,11 +160,50 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     toast(usingApi ? `Connected · ${model}` : 'Demo mode enabled — offline templates');
   }
 
+  async function loadModels() {
+    const btn = $('#loadModelsBtn');
+    const base = $('#setBaseUrl').value.trim().replace(/\/+$/, '') || defaultBase();
+    const apiKey = $('#setApiKey').value.trim();
+    const cfg = getServerConfig();
+    if (!apiKey && !cfg?.serverKey) {
+      toast('Enter an API key first to load the model list.');
+      $('#setApiKey').focus();
+      return;
+    }
+    try {
+      const u = new URL(base);
+      if (!/^https?:$/.test(u.protocol)) throw new Error('protocol');
+    } catch {
+      toast('Base URL must be a valid http(s) URL.');
+      $('#setBaseUrl').focus();
+      return;
+    }
+    if (typeof fetchModels !== 'function') {
+      toast('Model list loading is not available.');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Loading…';
+    try {
+      const models = await fetchModels(base, apiKey);
+      setModelOptions(models);
+      const cur = $('#setModel').value.trim();
+      if (models.length && (!cur || !models.includes(cur))) $('#setModel').value = models[0];
+      toast(models.length ? `Loaded ${models.length} models from ${base}` : 'The endpoint returned no models.');
+    } catch (err) {
+      toast(err?.message || 'Could not load the model list.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Load list';
+    }
+  }
+
   /* ---- events ---- */
 
   $('#settingsClose').addEventListener('click', close);
   $('#settingsCancel').addEventListener('click', close);
   $('#settingsSave').addEventListener('click', save);
+  $('#loadModelsBtn').addEventListener('click', loadModels);
 
   modal.addEventListener('mousedown', (e) => {
     if (e.target === modal) close();
@@ -186,10 +236,13 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     const preset = providers().find((p) => p.id === e.target.value);
     if (!preset) return;
     setModelOptions(preset.models);
+    updateKeyPlaceholder(preset);
     if (preset.baseUrl) $('#setBaseUrl').value = preset.baseUrl;
     if (currentPresetModels.length) {
       const cur = $('#setModel').value.trim();
       if (!currentPresetModels.includes(cur)) $('#setModel').value = currentPresetModels[0];
+    } else if (preset.id === 'custom') {
+      // keep whatever model the user typed for a custom endpoint
     }
     updateBaseUrlHint();
   });

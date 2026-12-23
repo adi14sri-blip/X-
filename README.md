@@ -1,27 +1,44 @@
 # Ximi
 
-**Ximi** is a Kimi-inspired AI chat assistant you can run anywhere Node.js runs. It has a clean sidebar-and-chat UI, streams Markdown answers with syntax-highlighted code blocks, accepts text/code file attachments, and can talk to **any OpenAI-compatible chat completions API** — including Moonshot's Kimi models.
+**Ximi** is a Kimi-inspired AI chat assistant you can run anywhere Node.js runs. It has a clean sidebar-and-chat UI, streams Markdown answers with code blocks, accepts text/code file attachments, and talks to **NVIDIA NIM** or **any OpenAI-compatible chat completions API** (Moonshot Kimi, OpenAI, custom).
 
-> Ximi is an independent project inspired by the look and feel of modern AI chat apps. It does not include, redistribute or bundle any Kimi/Moonshot assets or source code — you bring your own API key, or use the built-in offline demo mode.
+> Ximi is an independent project inspired by the look and feel of modern AI chat apps. It does not include, redistribute or bundle any NVIDIA, Kimi/Moonshot or OpenAI assets or source code — you bring your own API key, or use the built-in offline demo mode.
 
 ## Features
 
+- **NVIDIA NIM out of the box** — default base URL `https://integrate.api.nvidia.com/v1` with a curated starter list (Kimi K2, DeepSeek, GPT-OSS, Qwen, Llama, Nemotron, Mistral, Gemma) and a **live model list** fetched from `GET /v1/models` with your key.
+- **Full model picker in chat** — click the model pill in the top bar or the model button in the composer to open the picker: search, browse every model the endpoint offers, refresh the live list, and switch models per chat. Each chat remembers its own model; new chats use the last picked model.
 - **Kimi-style chat UI** — collapsible sidebar with chat history (Today / Yesterday / Previous 7 days / Previous 30 days / Older), search, rename, delete, and `⌘/Ctrl+K` for a new chat.
-- **Streaming answers** — replies render live as Markdown (headings, lists, task lists, tables, blockquotes, links, inline code, fenced code blocks with a Copy button). Thinking/reasoning tags from reasoning models are shown in a collapsible panel.
-- **Real models** — connect Moonshot Kimi (`https://api.moonshot.ai/v1` or `https://api.moonshot.cn/v1`), OpenAI, or any custom OpenAI-compatible endpoint. Presets, model name, base URL and an optional system prompt are all in **Settings**.
-- **Honest Demo mode** — works with no key and no network. Greetings, arithmetic (e.g. `15% of 240`), extractive summaries (`Summarize: …`), starter code for common languages, short knowledge notes on tech topics, poems/jokes/ideas. Every demo reply is clearly tagged **Demo response**.
-- **File attachments** — attach text/code files (≤ 200 KB each, up to 5) via the paperclip, paste, or drag & drop. Contents are read in your browser and included in the message you send.
+- **Streaming answers** — replies render live as Markdown (headings, lists, task lists, tables, blockquotes, links, inline code, fenced code blocks with a Copy button). Thinking/reasoning output from reasoning models (e.g. DeepSeek R1, QwQ) is shown in a collapsible panel.
+- **Other providers** — Settings includes presets for Moonshot/Kimi (international & China), OpenAI, and a custom Base URL field for any OpenAI-compatible endpoint.
+- **Honest Demo mode** — works with no key and no network. Greetings, arithmetic (e.g. `15% of 240`), extractive summaries (`Summarize: …`), starter code, short tech knowledge notes, poems/jokes/ideas. Every demo reply is clearly tagged **Demo response**.
+- **File attachments** — attach text/code files (≤ 200 KB each, up to 5) via the paperclip, paste, or drag & drop.
 - **Your key stays in your browser** — the API key is stored in `localStorage` only and forwarded through the local Ximi server to the provider you chose.
 - **Light & dark themes**, export any chat as Markdown, responsive layout for mobile.
+
+## Using NVIDIA NIM
+
+1. Create an API key at [build.nvidia.com/settings/api-keys](https://build.nvidia.com/settings/api-keys) (keys start with `nvapi-`).
+2. Open **Settings** → **API mode** → paste the key → keep preset **NVIDIA NIM (build.nvidia.com)** → **Save settings**.
+3. Click the model pill (top bar) or the model button (composer) to open the **model picker**. With a valid key it loads the live list from `https://integrate.api.nvidia.com/v1/models`; use the search box, pick a model, and chat.
+4. In Settings you can also click **Load list** next to the Model field to autocomplete from the live list, or switch the preset to Moonshot/Kimi, OpenAI or Custom.
+
+Models shown in the curated starter list (the live list is authoritative for your account):
+
+- `moonshotai/kimi-k2-instruct` (default), `moonshotai/kimi-k2-instruct-0905`
+- `deepseek-ai/deepseek-v3.1`, `deepseek-ai/deepseek-r1`, `deepseek-ai/deepseek-r1-distill-qwen-32b`
+- `openai/gpt-oss-120b`, `openai/gpt-oss-20b`
+- `qwen/qwen3-235b-a22b`, `qwen/qwen2.5-coder-32b-instruct`, `qwen/qwq-32b`
+- `meta/llama-4-maverick-17b-128e-instruct`, `meta/llama-4-scout-17b-16e-instruct`, `meta/llama-3.3-70b-instruct`, `meta/llama-3.1-405b-instruct`, `meta/llama-3.1-70b-instruct`
+- `nvidia/llama-3.3-nemotron-super-49b-v1.5`, `nvidia/llama-3.1-nemotron-ultra-253b-v1`, `nvidia/llama-3.1-nemotron-70b-instruct`
+- `mistralai/mistral-large-2-instruct`, `mistralai/mixtral-8x22b-instruct-v0.1`, `mistralai/codestral-22b-instruct-v0.1`, `google/gemma-3-27b-it`
 
 ## Modes
 
 | Mode | What it is | Needs |
 | --- | --- | --- |
 | **Demo mode** | Offline template responder in `lib/demo.mjs`. Not an LLM. | Nothing |
-| **Kimi API / OpenAI-compatible** | Real streamed answers from a model provider. | An API key in Settings, or a key set as an env var on the server |
-
-To use a real model: open **Settings** (gear icon, sidebar mode card, or the model pill in the top bar) → choose **Kimi API** → paste your key from [platform.moonshot.ai](https://platform.moonshot.ai/console/api-keys) (or OpenAI / custom) → pick a preset, model and base URL → **Save settings**.
+| **API mode** | Real streamed answers from NVIDIA NIM (or another OpenAI-compatible provider). | An API key in Settings, or a key set as an env var on the server |
 
 ## Quick start
 
@@ -45,11 +62,12 @@ Environment variables (all optional):
 | --- | --- |
 | `PORT` | HTTP port (default `3000`) |
 | `HOST` | Bind address (default `0.0.0.0`) |
-| `XIMI_API_KEY` | Server-side API key fallback. `KIMI_API_KEY`, `MOONSHOT_API_KEY` and `OPENAI_API_KEY` are also accepted |
-| `XIMI_BASE_URL` | Default base URL (default `https://api.moonshot.ai/v1`; auto-switches to OpenAI if only `OPENAI_API_KEY` is set) |
-| `XIMI_MODEL` | Default model (default `kimi-k2-turbo-preview`) |
+| `NVIDIA_API_KEY` | NVIDIA NIM key (`nvapi-…`). `NVIDIA_NIM_API_KEY` is also accepted. Makes API mode active without typing the key in each browser |
+| `XIMI_API_KEY` | Generic server-side key fallback. `KIMI_API_KEY`, `MOONSHOT_API_KEY` and `OPENAI_API_KEY` are also accepted |
+| `XIMI_BASE_URL` | Default base URL (default `https://integrate.api.nvidia.com/v1`; follows the env key if it is a Moonshot/OpenAI key) |
+| `XIMI_MODEL` | Default model (default `moonshotai/kimi-k2-instruct` for NVIDIA NIM) |
 
-Never commit real keys. In a Codespace, add the key as a secret or environment variable rather than editing files.
+Never commit real keys. In a Codespace, add the key as a secret/environment variable (e.g. `NVIDIA_API_KEY`) or paste it into Settings in the browser.
 
 ## GitHub Codespaces
 
@@ -58,24 +76,26 @@ The repo ships with a devcontainer (`.devcontainer/`) that forwards port 3000 an
 ## Project layout
 
 ```
-server.mjs            Zero-dependency HTTP server: static files, /api/config, /api/chat (SSE)
-lib/demo.mjs          Offline demo responder
-public/index.html     App shell
-public/styles.css     Light/dark theme styles
-public/js/app.js      Main frontend controller (chat state, streaming, export, shortcuts)
-public/js/settings.js Settings modal logic
-public/js/sidebar.js  Chat history sidebar
+server.mjs              Zero-dependency HTTP server: static files, /api/config, /api/models, /api/chat (SSE)
+lib/demo.mjs            Offline demo responder
+public/index.html       App shell
+public/styles.css       Light/dark theme styles
+public/js/app.js        Main frontend controller (chat state, streaming, export, shortcuts)
+public/js/modelpicker.js Chat model picker with live model list
+public/js/settings.js   Settings modal logic
+public/js/sidebar.js    Chat history sidebar
 public/js/attachments.js File attachments
-public/js/markdown.js Markdown → HTML renderer
-public/js/render.js   Message/empty-state HTML builders
-public/js/icons.js    Inline SVG icons
-public/js/util.js     Small helpers
+public/js/markdown.js   Markdown → HTML renderer
+public/js/render.js     Message/empty-state HTML builders
+public/js/icons.js      Inline SVG icons
+public/js/util.js       Small helpers
 ```
 
 ## API
 
 - `GET /api/health` → `{ ok, app, version, mode, time }`
-- `GET /api/config` → `{ app, version, serverKey, defaultBaseUrl, defaultModel, systemPrompt, providers }`
+- `GET /api/config` → `{ app, version, serverKey, defaultBaseUrl, defaultModel, defaultProvider, systemPrompt, providers }`
+- `POST /api/models` with `{ baseUrl, apiKey? }` → `{ models: ["…"], source, count }` — proxies `GET {baseUrl}/models` with the key (or the server key).
 - `POST /api/chat` with `{ messages: [{ role: "user" | "assistant", content }], provider: "demo" | "api", apiKey?, baseUrl?, model?, systemPrompt? }` → `text/event-stream` with `data:` frames:
   - `{ type: "meta", mode, model }`
   - `{ type: "reasoning", text }`
@@ -88,7 +108,7 @@ public/js/util.js     Small helpers
 
 - Chat history, settings and API keys live in your browser's `localStorage` (`ximi.chats.v2`, `ximi.settings.v2`). Clearing site data removes them.
 - In API mode your browser sends the key to the local Ximi server, which forwards it to the provider endpoint you configured. Nothing else is stored server-side.
-- Attached files are read with `FileReader`/`file.text()` in the browser and included only in that message's request.
+- Attached files are read with `file.text()` in the browser and included only in that message's request.
 
 ## License
 

@@ -14,52 +14,103 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 
 // Optional server-side key (so a Codespace can share one key via secrets).
-const SERVER_KEY =
-  process.env.XIMI_API_KEY ||
-  process.env.KIMI_API_KEY ||
-  process.env.MOONSHOT_API_KEY ||
-  process.env.OPENAI_API_KEY ||
-  '';
+// NVIDIA NIM is the primary provider; Moonshot/Kimi and OpenAI keys still work.
+const NVIDIA_API_KEY = process.env.NVIDIA_API_KEY || process.env.NVIDIA_NIM_API_KEY || '';
+const OTHER_KEY = process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY || process.env.OPENAI_API_KEY || '';
+const SERVER_KEY = process.env.XIMI_API_KEY || NVIDIA_API_KEY || OTHER_KEY;
 
-const DEFAULT_BASE_URL =
-  process.env.XIMI_BASE_URL ||
-  (process.env.OPENAI_API_KEY && !process.env.KIMI_API_KEY && !process.env.MOONSHOT_API_KEY && !process.env.XIMI_API_KEY
-    ? 'https://api.openai.com/v1'
-    : 'https://api.moonshot.ai/v1');
+const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 
-const DEFAULT_MODEL = process.env.XIMI_MODEL || 'kimi-k2-turbo-preview';
+function pickDefaultBaseUrl() {
+  if (process.env.XIMI_BASE_URL) return process.env.XIMI_BASE_URL;
+  if (NVIDIA_API_KEY) return NVIDIA_BASE_URL;
+  if (process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY) return 'https://api.moonshot.ai/v1';
+  if (process.env.OPENAI_API_KEY) return 'https://api.openai.com/v1';
+  return NVIDIA_BASE_URL;
+}
+
+const DEFAULT_BASE_URL = pickDefaultBaseUrl();
+
+function pickDefaultModel(baseUrl) {
+  if (process.env.XIMI_MODEL) return process.env.XIMI_MODEL;
+  if (/api\.openai\.com/i.test(baseUrl)) return 'gpt-4o-mini';
+  if (/moonshot\.(ai|cn)/i.test(baseUrl)) return 'kimi-k2-turbo-preview';
+  return 'moonshotai/kimi-k2-instruct';
+}
+
+const DEFAULT_MODEL = pickDefaultModel(DEFAULT_BASE_URL);
 
 const PROVIDERS = [
+  {
+    id: 'nvidia',
+    label: 'NVIDIA NIM (build.nvidia.com)',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    keyUrl: 'https://build.nvidia.com/settings/api-keys',
+    keyPlaceholder: 'nvapi-…',
+    liveModels: true,
+    models: [
+      'moonshotai/kimi-k2-instruct',
+      'moonshotai/kimi-k2-instruct-0905',
+      'deepseek-ai/deepseek-v3.1',
+      'deepseek-ai/deepseek-r1',
+      'deepseek-ai/deepseek-r1-distill-qwen-32b',
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
+      'qwen/qwen3-235b-a22b',
+      'qwen/qwen2.5-coder-32b-instruct',
+      'qwen/qwq-32b',
+      'meta/llama-4-maverick-17b-128e-instruct',
+      'meta/llama-4-scout-17b-16e-instruct',
+      'meta/llama-3.3-70b-instruct',
+      'meta/llama-3.1-405b-instruct',
+      'meta/llama-3.1-70b-instruct',
+      'nvidia/llama-3.3-nemotron-super-49b-v1.5',
+      'nvidia/llama-3.1-nemotron-ultra-253b-v1',
+      'nvidia/llama-3.1-nemotron-70b-instruct',
+      'mistralai/mistral-large-2-instruct',
+      'mistralai/mixtral-8x22b-instruct-v0.1',
+      'mistralai/codestral-22b-instruct-v0.1',
+      'google/gemma-3-27b-it',
+    ],
+  },
   {
     id: 'moonshot-intl',
     label: 'Moonshot / Kimi — International',
     baseUrl: 'https://api.moonshot.ai/v1',
-    models: ['kimi-k2-turbo-preview', 'kimi-k2-thinking', 'kimi-latest', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
     keyUrl: 'https://platform.moonshot.ai/console/api-keys',
+    keyPlaceholder: 'sk-…',
+    liveModels: true,
+    models: ['kimi-k2-turbo-preview', 'kimi-k2-thinking', 'kimi-latest', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
   },
   {
     id: 'moonshot-cn',
     label: 'Moonshot / Kimi — China',
     baseUrl: 'https://api.moonshot.cn/v1',
-    models: ['kimi-k2-turbo-preview', 'kimi-k2-thinking', 'kimi-latest', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
     keyUrl: 'https://platform.moonshot.cn/console/api-keys',
+    keyPlaceholder: 'sk-…',
+    liveModels: true,
+    models: ['kimi-k2-turbo-preview', 'kimi-k2-thinking', 'kimi-latest', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
   },
   {
     id: 'openai',
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
-    models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'],
     keyUrl: 'https://platform.openai.com/api-keys',
+    keyPlaceholder: 'sk-…',
+    liveModels: true,
+    models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'],
   },
   {
     id: 'custom',
     label: 'Custom (OpenAI-compatible)',
     baseUrl: '',
-    models: [],
     keyUrl: '',
+    keyPlaceholder: 'API key',
+    liveModels: true,
+    models: [],
   },
 ];
 
@@ -291,11 +342,15 @@ async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal })
         }
         const choice = json.choices?.[0];
         const delta = choice?.delta || {};
-        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-          sendEvent(res, { type: 'reasoning', text: delta.reasoning_content });
+        // NVIDIA NIM / DeepSeek reasoning models use reasoning_content; some use reasoning.
+        const reasoning = typeof delta.reasoning_content === 'string' && delta.reasoning_content ? delta.reasoning_content : delta.reasoning;
+        if (typeof reasoning === 'string' && reasoning) {
+          sendEvent(res, { type: 'reasoning', text: reasoning });
         }
-        if (typeof delta.content === 'string' && delta.content) {
-          sendEvent(res, { type: 'delta', text: delta.content });
+        // Some providers emit a final full message instead of a delta.
+        const content = typeof delta.content === 'string' && delta.content ? delta.content : typeof choice?.message?.content === 'string' ? choice.message.content : '';
+        if (content) {
+          sendEvent(res, { type: 'delta', text: content });
         }
         if (choice?.finish_reason) {
           sendEvent(res, { type: 'finish', reason: choice.finish_reason });
@@ -349,6 +404,106 @@ async function serveStatic(res, urlPath) {
       res.end('Not found');
     }
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* live model list (GET {baseUrl}/models)                              */
+/* ------------------------------------------------------------------ */
+
+function friendlyUpstreamError(status, detail, baseUrl) {
+  const hints = {
+    400: 'The provider rejected the request. Check the Base URL and model name.',
+    401: 'The API key was rejected. Double-check it in Settings.',
+    403: 'Access denied. Your key may not have permission to list models.',
+    404: 'The models endpoint was not found at this Base URL.',
+    429: 'Rate limit or quota exceeded. Wait a moment and try again.',
+    500: 'The provider had an internal error. Try again in a moment.',
+    502: 'The provider is temporarily unreachable. Try again in a moment.',
+    503: 'The provider is overloaded. Try again in a moment.',
+  };
+  return `${hints[status] || 'The provider returned an error.'} (HTTP ${status})${detail ? ` — ${detail}` : ''}`;
+}
+
+function parseModelList(json) {
+  let list = [];
+  if (Array.isArray(json)) list = json;
+  else if (Array.isArray(json?.data)) list = json.data;
+  else if (Array.isArray(json?.models)) list = json.models;
+  else if (Array.isArray(json?.result)) list = json.result;
+
+  const ids = [];
+  const seen = new Set();
+  for (const item of list) {
+    const raw = typeof item === 'string' ? item : item?.id || item?.name || item?.model || item?.model_name;
+    const id = typeof raw === 'string' ? raw.trim().replace(/^models\//, '') : '';
+    if (!id || id.length > 160 || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= 500) break;
+  }
+  return ids;
+}
+
+async function handleModels(req, res) {
+  let body;
+  try {
+    body = await readBody(req, 32 * 1024);
+  } catch (err) {
+    return sendJson(res, err.status || 400, { error: err.message });
+  }
+
+  const baseUrl = normalizeBaseUrl(body.baseUrl);
+  if (!baseUrl) {
+    return sendJson(res, 400, { error: 'The Base URL is not a valid http(s) URL.' });
+  }
+  const clientKey = clampString(body.apiKey, 400).trim();
+  const apiKey = clientKey || SERVER_KEY;
+  if (!apiKey) {
+    return sendJson(res, 400, {
+      error: 'Add an API key in Settings to load the live model list.',
+      code: 'NO_API_KEY',
+    });
+  }
+
+  const url = `${baseUrl}/models`;
+  let upstream;
+  try {
+    upstream = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (err) {
+    const reason = err?.name === 'TimeoutError' ? 'timed out' : err?.cause?.code || err?.message || 'network error';
+    return sendJson(res, 502, {
+      error: `Could not reach ${url} (${reason}). Check the Base URL and your network connection.`,
+    });
+  }
+
+  if (!upstream.ok) {
+    const raw = await upstream.text().catch(() => '');
+    let detail = raw.slice(0, 400);
+    try {
+      const parsed = JSON.parse(raw);
+      detail = parsed?.error?.message || parsed?.message || parsed?.detail || detail;
+    } catch {
+      /* keep raw text */
+    }
+    if (typeof detail === 'object') detail = JSON.stringify(detail).slice(0, 400);
+    return sendJson(res, upstream.status === 401 || upstream.status === 403 ? 401 : 502, {
+      error: friendlyUpstreamError(upstream.status, detail, baseUrl),
+      status: upstream.status,
+    });
+  }
+
+  let json;
+  try {
+    json = await upstream.json();
+  } catch {
+    return sendJson(res, 502, { error: 'The provider returned an unexpected response for the model list.' });
+  }
+
+  const models = parseModelList(json);
+  return sendJson(res, 200, { models, source: baseUrl, count: models.length });
 }
 
 /* ------------------------------------------------------------------ */
@@ -444,15 +599,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/config') {
+      const defaultProvider = PROVIDERS.find((x) => x.baseUrl && DEFAULT_BASE_URL.startsWith(x.baseUrl.replace(/\/+$/, '')));
       return sendJson(res, 200, {
         app: 'Ximi',
         version: APP_VERSION,
         serverKey: Boolean(SERVER_KEY),
         defaultBaseUrl: DEFAULT_BASE_URL,
         defaultModel: DEFAULT_MODEL,
+        defaultProvider: defaultProvider?.id || 'custom',
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         providers: PROVIDERS,
       });
+    }
+
+    if (p === '/api/models' && req.method === 'POST') {
+      return handleModels(req, res);
     }
 
     if (p === '/api/chat' && req.method === 'POST') {
@@ -478,6 +639,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`\n  Ximi — AI chat assistant`);
   console.log(`  http://localhost:${PORT}`);
+  console.log(`  provider default: ${DEFAULT_BASE_URL} (model: ${DEFAULT_MODEL})`);
   console.log(`  mode: ${SERVER_KEY ? 'API key detected on server' : 'Demo (no server API key)'}\n`);
 });
 
