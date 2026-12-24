@@ -7,8 +7,72 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
   let currentPresetModels = [];
 
   const providers = () => getServerConfig()?.providers || [];
-  const defaultBase = () => getServerConfig()?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1';
-  const defaultModel = () => getServerConfig()?.defaultModel || 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  const defaultBase = () => getServerConfig()?.defaultBaseUrl || 'https://openrouter.ai/api/v1';
+  const defaultModel = () => getServerConfig()?.defaultModel || 'nvidia/nemotron-3.5-lightning:free';
+  const cleanBase = (url) =>
+    String(url || '')
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\/chat\/completions$/i, '');
+  const providerForBase = (raw) => providers().find((p) => p.baseUrl && cleanBase(p.baseUrl) === cleanBase(raw)) || null;
+
+  function selectedPlan() {
+    return $('#planPaid').checked ? 'paid' : 'free';
+  }
+
+  function syncPlanUI() {
+    const plan = selectedPlan();
+    $('#planFreeCard').classList.toggle('selected', plan === 'free');
+    $('#planPaidCard').classList.toggle('selected', plan === 'paid');
+  }
+
+  function updatePlanHint() {
+    const preset = providerForBase($('#setBaseUrl').value);
+    const hint = $('#planHint');
+    if (preset?.tiered && preset.tierModels) {
+      hint.innerHTML =
+        `OpenRouter picks the model automatically: Free → <code>${escapeHtml(preset.tierModels.free)}</code>; ` +
+        `Paid → <code>${escapeHtml(preset.tierModels.paid)}</code>.`;
+    } else if (preset?.freeOnly) {
+      hint.textContent = 'FreeAI models are all free — the plan selection does not change billing here.';
+    } else {
+      hint.textContent = 'Plan applies to OpenRouter. Other providers use the model you choose in the Model field.';
+    }
+  }
+
+  function applyPlanModel() {
+    const preset = providerForBase($('#setBaseUrl').value);
+    if (preset?.tiered && preset.tierModels) {
+      const tierModel = preset.tierModels[selectedPlan()];
+      if (tierModel) $('#setModel').value = tierModel;
+    }
+    updatePlanHint();
+    syncPlanUI();
+  }
+
+  function isFreeModel(preset, id) {
+    if (!preset) return false;
+    if (preset.freeOnly) return true;
+    if (!preset.tiered) return false;
+    return /:free$/i.test(id) || /-free$/i.test(id) || (preset.freeModels || []).includes(id);
+  }
+
+  function routeModel(preset, plan, id) {
+    const model = String(id || '').trim();
+    if (!preset?.tiered || !preset.tierModels) return model;
+    const free = isFreeModel(preset, model);
+    if (!model) return preset.tierModels[plan];
+    if (plan === 'free' && !free) return preset.tierModels.free;
+    if (plan === 'paid' && free) return preset.tierModels.paid;
+    return model;
+  }
+
+  function providerHasServerKey(preset) {
+    const cfg = getServerConfig();
+    if (!preset || !cfg) return false;
+    if (cfg.serverKeys && Object.prototype.hasOwnProperty.call(cfg.serverKeys, preset.id)) return Boolean(cfg.serverKeys[preset.id]);
+    return Boolean(cfg.serverKey && cleanBase(cfg.defaultBaseUrl) === cleanBase(preset.baseUrl));
+  }
 
   function syncProviderUI() {
     const api = $('#providerApi').checked;
@@ -76,7 +140,10 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     const s = values;
     $('#providerDemo').checked = s.provider !== 'api';
     $('#providerApi').checked = s.provider === 'api';
+    $('#planFree').checked = s.plan !== 'paid';
+    $('#planPaid').checked = s.plan === 'paid';
     syncProviderUI();
+    syncPlanUI();
 
     const base = (s.baseUrl || '').trim().replace(/\/+$/, '');
     const match = presets.find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === base);
@@ -95,6 +162,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     $('#loadModelsBtn').disabled = false;
     $('#loadModelsBtn').textContent = 'Load list';
 
+    updatePlanHint();
     $('#serverKeyNote').hidden = !getServerConfig()?.serverKey;
     updateBaseUrlHint();
   }
@@ -116,8 +184,9 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     return {
       provider: cfg?.serverKey ? 'api' : 'demo',
       apiKey: '',
-      baseUrl: cfg?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1',
-      model: cfg?.defaultModel || 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      baseUrl: cfg?.defaultBaseUrl || 'https://openrouter.ai/api/v1',
+      model: cfg?.defaultModel || 'nvidia/nemotron-3.5-lightning:free',
+      plan: cfg?.defaultPlan === 'paid' ? 'paid' : 'free',
       systemPrompt: '',
     };
   }
@@ -125,15 +194,23 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
   function save() {
     const cfg = getServerConfig();
     const provider = $('#providerApi').checked ? 'api' : 'demo';
+    const plan = selectedPlan();
     const apiKey = $('#setApiKey').value.trim();
     const baseRaw = $('#setBaseUrl').value.trim();
-    const baseUrl = baseRaw.replace(/\/+$/, '') || cfg?.defaultBaseUrl || 'https://integrate.api.nvidia.com/v1';
-    const model = $('#setModel').value.trim() || cfg?.defaultModel || 'nvidia/nemotron-3.5-lightning-30b-a3b';
+    const baseUrl = baseRaw.replace(/\/+$/, '') || cfg?.defaultBaseUrl || 'https://openrouter.ai/api/v1';
+    const preset = providerForBase(baseUrl);
+    let model = $('#setModel').value.trim() || cfg?.defaultModel || 'nvidia/nemotron-3.5-lightning:free';
     const systemPrompt = $('#setSystemPrompt').value.trim();
+    model = routeModel(preset, plan, model);
+    const serverKey = providerHasServerKey(preset);
 
     if (provider === 'api') {
-      if (!apiKey && !cfg?.serverKey) {
-        toast('Enter an API key, or switch to Demo mode.');
+      if (!apiKey && !serverKey) {
+        toast(
+          preset
+            ? `Enter a ${preset.label.split(' — ')[0]} API key, or switch to Demo mode.`
+            : 'Enter an API key, or switch to Demo mode.',
+        );
         $('#setApiKey').focus();
         return;
       }
@@ -141,7 +218,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
         const u = new URL(baseUrl);
         if (!/^https?:$/.test(u.protocol)) throw new Error('protocol');
       } catch {
-        toast('Base URL must be a valid http(s) URL, e.g. https://integrate.api.nvidia.com/v1');
+        toast('Base URL must be a valid http(s) URL, e.g. https://openrouter.ai/api/v1');
         $('#setBaseUrl').focus();
         return;
       }
@@ -152,20 +229,21 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
       }
     }
 
-    const next = { ...getSettings(), provider, apiKey, baseUrl, model, systemPrompt };
+    const next = { ...getSettings(), provider, apiKey, baseUrl, model, plan, systemPrompt };
     setSettings(next);
     onChange(next);
     close();
-    const usingApi = provider === 'api' && Boolean(apiKey || cfg?.serverKey);
-    toast(usingApi ? `Connected · ${model}` : 'Demo mode enabled — offline templates');
+    const usingApi = provider === 'api' && Boolean(apiKey || serverKey);
+    const planLabel = provider === 'api' && preset?.tiered ? ` · ${plan === 'paid' ? 'Paid' : 'Free'} plan` : '';
+    toast(usingApi ? `Connected · ${model}${planLabel}` : 'Demo mode enabled — offline templates');
   }
 
   async function loadModels() {
     const btn = $('#loadModelsBtn');
     const base = $('#setBaseUrl').value.trim().replace(/\/+$/, '') || defaultBase();
     const apiKey = $('#setApiKey').value.trim();
-    const cfg = getServerConfig();
-    if (!apiKey && !cfg?.serverKey) {
+    const preset = providerForBase(base);
+    if (!apiKey && !providerHasServerKey(preset)) {
       toast('Enter an API key first to load the model list.');
       $('#setApiKey').focus();
       return;
@@ -188,7 +266,10 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
       const models = await fetchModels(base, apiKey);
       setModelOptions(models);
       const cur = $('#setModel').value.trim();
-      if (models.length && (!cur || !models.includes(cur))) $('#setModel').value = models[0];
+      if (models.length && (!cur || !models.includes(cur))) {
+        const tierModel = preset?.tiered ? preset.tierModels?.[selectedPlan()] : '';
+        $('#setModel').value = tierModel && models.includes(tierModel) ? tierModel : models[0];
+      }
       toast(models.length ? `Loaded ${models.length} models from ${base}` : 'The endpoint returned no models.');
     } catch (err) {
       toast(err?.message || 'Could not load the model list.');
@@ -238,19 +319,29 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     setModelOptions(preset.models);
     updateKeyPlaceholder(preset);
     if (preset.baseUrl) $('#setBaseUrl').value = preset.baseUrl;
-    if (currentPresetModels.length) {
+    if (preset.tiered && preset.tierModels) {
+      $('#setModel').value = preset.tierModels[selectedPlan()] || preset.tierModels.free;
+    } else if (currentPresetModels.length) {
       const cur = $('#setModel').value.trim();
       if (!currentPresetModels.includes(cur)) $('#setModel').value = currentPresetModels[0];
     } else if (preset.id === 'custom') {
       // keep whatever model the user typed for a custom endpoint
     }
+    updatePlanHint();
+    syncPlanUI();
     updateBaseUrlHint();
   });
 
   $('#setBaseUrl').addEventListener('input', () => {
     syncPresetSelectFromBaseUrl();
+    updatePlanHint();
+    syncPlanUI();
     updateBaseUrlHint();
   });
+
+  for (const id of ['#planFree', '#planPaid']) {
+    $(id).addEventListener('change', applyPlanModel);
+  }
 
   return { open, close, isOpen: () => !modal.hidden };
 }

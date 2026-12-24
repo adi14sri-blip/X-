@@ -1,9 +1,9 @@
 {
   "name": "ximi",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
-  "description": "Ximi — a Kimi-style AI chat assistant with streaming Markdown replies, a live model picker for NVIDIA NIM / OpenAI-compatible APIs, attachments and an offline demo mode.",
+  "description": "Ximi — a Kimi-style AI chat assistant with streaming Markdown replies, OpenRouter free/paid automatic routing, FreeAI, NVIDIA NIM, a live model picker, attachments and an offline demo mode.",
   "scripts": {
     "start": "node server.mjs",
     "dev": "node --watch server.mjs"

@@ -31,6 +31,12 @@ export function modelTag(id) {
   return '';
 }
 
+function providerTier(provider, id) {
+  if (!provider?.tiered) return '';
+  const free = /:free$/i.test(id) || /-free$/i.test(id) || (provider.freeModels || []).includes(id);
+  return free ? 'free' : 'paid';
+}
+
 export function createModelPicker({ getSettings, getServerConfig, getActiveChatModel, isUsingApi, onSelect, fetchModels, toast, openSettings }) {
   const layer = $('#modelPickerLayer');
   const listEl = $('#mpList');
@@ -90,17 +96,28 @@ export function createModelPicker({ getSettings, getServerConfig, getActiveChatM
 
   function visibleItems() {
     const { list } = candidates();
+    const provider = currentProvider();
     const q = query.trim().toLowerCase();
     if (!q) return list;
-    return list.filter((m) => m.toLowerCase().includes(q) || modelTag(m).toLowerCase().includes(q));
+    return list.filter((m) => {
+      const tier = providerTier(provider, m);
+      return (
+        m.toLowerCase().includes(q) ||
+        modelTag(m).toLowerCase().includes(q) ||
+        (tier && `${tier} ${tier === 'free' ? 'free plan' : 'paid plan'}`.includes(q))
+      );
+    });
   }
 
   function itemHtml(id, selected) {
     const tag = modelTag(id);
+    const tier = providerTier(currentProvider(), id);
     return (
       `<button class="mp-item${selected ? ' selected' : ''}" type="button" role="option" aria-selected="${selected ? 'true' : 'false'}" data-model="${escapeAttr(id)}" title="${escapeAttr(id)}">` +
       `<span class="mp-item-main"><span class="mp-item-name">${escapeHtml(id)}</span>` +
-      (tag ? `<span class="mp-item-tags"><span class="mp-tag">${escapeHtml(tag)}</span></span>` : '') +
+      (tag || tier
+        ? `<span class="mp-item-tags">${tag ? `<span class="mp-tag">${escapeHtml(tag)}</span>` : ''}${tier ? `<span class="mp-tag tier-${tier}">${tier === 'free' ? 'Free' : 'Paid'}</span>` : ''}</span>`
+        : '') +
       `</span>` +
       `<span class="mp-check">${selected ? icon('check', 15) : ''}</span>` +
       `</button>`
@@ -110,26 +127,29 @@ export function createModelPicker({ getSettings, getServerConfig, getActiveChatM
   function render() {
     if (layer.hidden) return;
     const api = isUsingApi();
-    const { base, live, selected, list, curated } = candidates();
+    const { base, live, selected, list } = candidates();
     const host = hostOf(base);
-    const providerLabel = currentProvider()?.label || host;
+    const provider = currentProvider();
+    const providerLabel = provider?.label || host;
     const items = visibleItems();
     const q = query.trim().toLowerCase();
+    const plan = getSettings().plan === 'paid' ? 'paid' : 'free';
+    const planSuffix = provider?.tiered ? ` · ${plan === 'paid' ? 'Paid' : 'Free'} plan` : '';
 
     // header source line
     if (live && live.length) {
-      sourceEl.textContent = `Live from ${host} · ${live.length} model${live.length === 1 ? '' : 's'}`;
+      sourceEl.textContent = `Live from ${host} · ${live.length} model${live.length === 1 ? '' : 's'}${planSuffix}`;
     } else if (loading) {
       sourceEl.textContent = `Loading models from ${host}…`;
     } else if (!api) {
       sourceEl.textContent = `${providerLabel} · suggested models`;
-    } else if (!curated.length) {
+    } else if (!provider?.models?.length) {
       sourceEl.textContent = `${host} · refresh to load models`;
     } else {
-      sourceEl.textContent = `${host} · suggested models`;
+      sourceEl.textContent = `${provider?.tiered ? `${providerLabel} · ` : host + ' · '}suggested models${planSuffix}`;
     }
 
-    // note (demo mode or live error)
+    // note (demo mode, live error, or automatic plan routing)
     if (!api) {
       noteEl.hidden = false;
       noteEl.className = 'mp-note';
@@ -139,6 +159,15 @@ export function createModelPicker({ getSettings, getServerConfig, getActiveChatM
       noteEl.hidden = false;
       noteEl.className = 'mp-note warn';
       noteEl.innerHTML = `${icon('alert', 14)}<span>${escapeHtml(liveError)}</span>`;
+    } else if (provider?.tiered) {
+      noteEl.hidden = false;
+      noteEl.className = 'mp-note';
+      noteEl.innerHTML =
+        `${icon('sparkle', 14)}<span><strong>${plan === 'paid' ? 'Paid' : 'Free'} plan is on.</strong> ` +
+        (plan === 'paid'
+          ? 'Free-tagged models switch you to the Free plan; anything else is billed to your OpenRouter credits.'
+          : 'Paid-tagged models switch you to the Paid plan; every other choice uses a free OpenRouter model.') +
+        `</span>`;
     } else {
       noteEl.hidden = true;
       noteEl.innerHTML = '';

@@ -189,8 +189,8 @@
               <svg viewBox="0 0 24 24"><path d="M9 3H5a2 2 0 0 0-2 2v4M15 3h4a2 2 0 0 1 2 2v4M9 21H5a2 2 0 0 1-2-2v-4M15 21h4a2 2 0 0 0 2-2v-4"/><path d="M8 12h8M12 8v8"/></svg>
             </span>
             <span class="provider-text">
-              <strong>API mode <em>(NVIDIA NIM · Kimi · OpenAI)</em></strong>
-              <small>Real, streamed answers from NVIDIA NIM (build.nvidia.com), Moonshot Kimi, OpenAI or any OpenAI-compatible endpoint.</small>
+              <strong>API mode <em>(OpenRouter · FreeAI · NVIDIA NIM · Kimi · OpenAI)</em></strong>
+              <small>Real, streamed answers from OpenRouter (free &amp; paid models), FreeAI, NVIDIA NIM, Moonshot Kimi, OpenAI or any OpenAI-compatible endpoint.</small>
             </span>
           </label>
         </div>
@@ -204,6 +204,21 @@
             </div>
             <small>Stored only in this browser (localStorage). It is sent to your own Ximi server, which forwards it to the provider. Clearing your browser data removes it.</small>
           </label>
+
+          <div class="field" id="planField">
+            <span class="field-label">Plan <em>(automatic OpenRouter model tier)</em></span>
+            <div class="plan-toggle" role="radiogroup" aria-label="Plan">
+              <label class="plan-card" id="planFreeCard">
+                <input type="radio" name="plan" id="planFree" value="free" />
+                <span><strong>Free</strong><small>Free-tier models · no charge</small></span>
+              </label>
+              <label class="plan-card" id="planPaidCard">
+                <input type="radio" name="plan" id="planPaid" value="paid" />
+                <span><strong>Paid</strong><small>Premium models · uses credits</small></span>
+              </label>
+            </div>
+            <small id="planHint">OpenRouter picks the model automatically: Free → <code>nvidia/nemotron-3.5-lightning:free</code>; Paid → <code>moonshotai/kimi-k3.1-pro</code>.</small>
+          </div>
 
           <div class="field-grid">
             <label class="field">
@@ -229,12 +244,12 @@
 
           <label class="field">
             <span class="field-label">System prompt <em>(optional)</em></span>
-            <textarea id="setSystemPrompt" rows="3" placeholder="Custom instructions for the model, e.g. 'Answer concisely and always use TypeScript examples.'"></textarea>
+            <textarea id="setSystemPrompt" rows="3" placeholder="Leave empty to use Ximi's built-in Kimi-style system prompt, or add custom instructions here."></textarea>
           </label>
         </div>
 
         <div class="modal-note" id="serverKeyNote" hidden>
-          <strong>Server key detected.</strong> This Codespace has an API key set as an environment variable, so you can leave the key field empty and Ximi will use the server's key.
+          <strong>Server key detected.</strong> This server has an API key configured for one or more providers (e.g. OpenRouter, FreeAI, NVIDIA NIM). Leave the key field empty to use the server's key for that provider.
         </div>
       </div>
 

@@ -11,7 +11,7 @@ import { createModelPicker } from './modelpicker.js';
 const LS_CHATS = 'ximi.chats.v2';
 const LS_ACTIVE = 'ximi.active.v2';
 const LS_SETTINGS = 'ximi.settings.v2';
-const DEFAULT_SETTINGS = { provider: 'demo', apiKey: '', baseUrl: '', model: '', systemPrompt: '', theme: 'light' };
+const DEFAULT_SETTINGS = { provider: 'demo', apiKey: '', baseUrl: '', model: '', systemPrompt: '', plan: 'free', theme: 'light' };
 const FALLBACK_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const FALLBACK_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 // Older curated NVIDIA NIM ids — replaced by the current live catalogue.
@@ -132,6 +132,7 @@ function loadLocal() {
     settings = { ...DEFAULT_SETTINGS };
   }
   settings.provider = settings.provider === 'api' ? 'api' : 'demo';
+  settings.plan = settings.plan === 'paid' ? 'paid' : 'free';
   settings.theme = settings.theme === 'dark' ? 'dark' : 'light';
   for (const key of ['apiKey', 'baseUrl', 'model', 'systemPrompt']) {
     if (typeof settings[key] !== 'string') settings[key] = '';
@@ -200,10 +201,6 @@ function saveSettings() {
 /* mode + theme                                                        */
 /* ------------------------------------------------------------------ */
 
-function usingApi() {
-  return settings.provider === 'api' && Boolean(settings.apiKey.trim() || serverConfig?.serverKey);
-}
-
 const normalizeBase = (url) =>
   String(url || '')
     .trim()
@@ -219,9 +216,56 @@ function currentProvider() {
   return (serverConfig?.providers || []).find((p) => p.baseUrl && normalizeBase(p.baseUrl) === base) || null;
 }
 
+function currentPlan() {
+  return settings.plan === 'paid' ? 'paid' : 'free';
+}
+
+// Does the server hold a key for the selected provider (or the server default)?
+function serverKeyAvailable(provider = currentProvider()) {
+  if (!provider || !serverConfig) return false;
+  const keys = serverConfig.serverKeys || {};
+  if (Object.prototype.hasOwnProperty.call(keys, provider.id)) return Boolean(keys[provider.id]);
+  return Boolean(
+    serverConfig.serverKey && normalizeBase(serverConfig.defaultBaseUrl) === normalizeBase(provider.baseUrl),
+  );
+}
+
+function usingApi() {
+  return settings.provider === 'api' && Boolean(settings.apiKey.trim() || serverKeyAvailable());
+}
+
+function isFreeModel(provider, model) {
+  if (!provider) return false;
+  if (provider.freeOnly) return true;
+  if (!provider.tiered) return false;
+  return /:free$/i.test(model) || /-free$/i.test(model) || (provider.freeModels || []).includes(model);
+}
+
+// 'free' / 'paid' for tiered providers (OpenRouter), '' when the provider has
+// only one tier or no automatic routing.
+function modelTier(provider, model) {
+  if (!provider?.tiered || !provider.tierModels) return '';
+  return isFreeModel(provider, model) ? 'free' : 'paid';
+}
+
 // Each chat remembers the model it was started with; new chats use settings.model.
-function chatModel(chat = activeChat()) {
+// For tiered providers the selected plan wins: free plan -> a free model, paid
+// plan -> a paid model. A selection that already matches the plan is kept.
+function rawChatModel(chat = activeChat()) {
   return (chat?.model || settings.model || serverConfig?.defaultModel || FALLBACK_MODEL).trim();
+}
+
+function chatModel(chat = activeChat()) {
+  const model = rawChatModel(chat);
+  const provider = currentProvider();
+  if (provider?.tiered && provider.tierModels) {
+    const plan = currentPlan();
+    const tier = modelTier(provider, model);
+    if (!model || (plan === 'free' && tier !== 'free') || (plan === 'paid' && tier === 'free')) {
+      return provider.tierModels[plan] || model;
+    }
+  }
+  return model;
 }
 
 function modelLabel(chat = activeChat()) {
@@ -243,9 +287,11 @@ function updateModeUI() {
   const chat = activeChat();
   const label = modelLabel(chat);
   const provider = currentProvider();
+  const planText = provider?.tiered ? ` · ${currentPlan() === 'paid' ? 'Paid plan' : 'Free plan'}` : '';
+  const providerName = provider ? provider.label.split(' — ')[0].split(' (')[0] : modelHost();
   $('#modeTitle').textContent = api ? label : 'Demo mode';
   $('#modeSub').textContent = api
-    ? `Connected · ${provider ? provider.label.split(' (')[0] : modelHost()}`
+    ? `Connected · ${providerName}${planText}`
     : 'Offline templates · click to connect a model';
   $('#modeDot').classList.toggle('api', api);
   $('#pillDot').classList.toggle('api', api);
@@ -489,6 +535,7 @@ async function runAssistant(chat, assistantMsg) {
     apiKey: settings.apiKey.trim(),
     baseUrl: settings.baseUrl.trim() || serverConfig?.defaultBaseUrl || '',
     model: chatModel(chat),
+    plan: currentPlan(),
     systemPrompt: settings.systemPrompt.trim(),
   };
 
@@ -538,6 +585,9 @@ async function runAssistant(chat, assistantMsg) {
         if (ev.type === 'meta') {
           assistantMsg.mode = ev.mode === 'demo' ? 'demo' : 'api';
           if (ev.model) assistantMsg.model = ev.model;
+          assistantMsg.plan = ev.plan;
+          assistantMsg.routed = Boolean(ev.routed && ev.requestedModel && ev.model && ev.requestedModel !== ev.model);
+          if (assistantMsg.routed) assistantMsg.requestedModel = ev.requestedModel;
         } else if (ev.type === 'delta') {
           assistantMsg.content += ev.text || '';
           scheduleStreamUpdate(chat, assistantMsg);
@@ -587,7 +637,7 @@ async function sendMessage(textOverride) {
     chat = {
       id: uid(),
       title: 'New chat',
-      model: (settings.model || serverConfig?.defaultModel || FALLBACK_MODEL).trim(),
+      model: chatModel(null),
       createdAt: Date.now(),
       updatedAt: Date.now(),
       messages: [],
@@ -736,6 +786,10 @@ function applyModelChoice(model) {
   const clean = String(model || '').trim();
   if (!clean) return;
   settings.model = clean;
+  // Picking a free or paid OpenRouter model also switches the plan so the
+  // automatic tier routing keeps using the model the user just chose.
+  const tier = modelTier(currentProvider(), clean);
+  if (tier) settings.plan = tier;
   saveSettings();
   const chat = activeChat();
   if (chat) {
@@ -745,8 +799,12 @@ function applyModelChoice(model) {
   prevModel = clean;
   updateModeUI();
   updateComposerState();
-  if (usingApi()) toast(`Model: ${shortenMiddle(clean, 34)}`);
-  else toast(`Saved ${shortenMiddle(clean, 30)} — connect an API key to use it`);
+  if (usingApi()) {
+    const planLabel = tier ? `${tier === 'paid' ? 'Paid' : 'Free'} plan · ` : '';
+    toast(`${planLabel}${shortenMiddle(clean, 34)}`);
+  } else {
+    toast(`Saved ${shortenMiddle(clean, 30)} — connect an API key to use it`);
+  }
 }
 
 const settingsCtl = createSettingsController({
@@ -882,14 +940,21 @@ $('#demoHintBtn').addEventListener('click', () => {
     settingsCtl.open();
     return;
   }
+  // If the saved endpoint has no server key, fall back to the server default.
+  if (!serverKeyAvailable()) {
+    settings.baseUrl = serverConfig.defaultBaseUrl || '';
+    settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
+    settings.plan = serverConfig.defaultPlan === 'paid' ? 'paid' : 'free';
+    settings.apiKey = '';
+  }
   const legacy = LEGACY_NVIDIA_MODELS.has(settings.model);
   if (!settings.model || legacy) settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
   settings.provider = 'api';
   saveSettings();
   prevModel = settings.model;
   const chat = activeChat();
-  if (chat && !chat.model) {
-    chat.model = settings.model;
+  if (chat) {
+    chat.model = chatModel(chat);
     saveChats();
   }
   updateModeUI();
@@ -952,6 +1017,7 @@ async function init() {
     if (!settings.model) settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
     if (serverConfig.serverKey && !hadSavedSettings) {
       settings.provider = 'api';
+      settings.plan = serverConfig.defaultPlan === 'paid' ? 'paid' : 'free';
       saveSettings();
     }
     // Saved NVIDIA settings from older builds may point at retired model ids.

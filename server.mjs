@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDemoReply } from './lib/demo.mjs';
+import { DEFAULT_PROMPT_SOURCE, DEFAULT_SYSTEM_PROMPT } from './lib/prompt.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -39,28 +40,40 @@ loadEnvFile(path.join(__dirname, '.env'));
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 
-// Optional server-side key (so a Codespace can share one key via secrets).
-// NVIDIA NIM is the primary provider; Moonshot/Kimi and OpenAI keys still work.
-const NVIDIA_API_KEY = process.env.NVIDIA_API_KEY || process.env.NVIDIA_NIM_API_KEY || '';
-const OTHER_KEY = process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY || process.env.OPENAI_API_KEY || '';
-const SERVER_KEY = process.env.XIMI_API_KEY || NVIDIA_API_KEY || OTHER_KEY;
-
+// Optional server-side keys (so a Codespace can share keys via secrets/env).
+// Provider-specific keys are preferred for their own endpoints; the generic
+// XIMI_API_KEY is only used for the default provider.
 const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+const FREEAI_BASE_URL = 'https://www.freeai.com/api/v1';
+
+const NVIDIA_API_KEY = process.env.NVIDIA_API_KEY || process.env.NVIDIA_NIM_API_KEY || '';
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || '';
+const FREEAI_API_KEY = process.env.FREEAI_API_KEY || '';
+const OTHER_KEY = process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY || process.env.OPENAI_API_KEY || '';
+const GENERIC_SERVER_KEY = process.env.XIMI_API_KEY || '';
+const SERVER_KEY = GENERIC_SERVER_KEY || NVIDIA_API_KEY || OPENROUTER_API_KEY || FREEAI_API_KEY || OTHER_KEY;
+const DEFAULT_PLAN = process.env.XIMI_PLAN === 'paid' ? 'paid' : 'free';
+const OPENROUTER_MAX_TOKENS = Math.min(32_000, Math.max(256, Number(process.env.XIMI_MAX_TOKENS) || 3072));
 
 function pickDefaultBaseUrl() {
   if (process.env.XIMI_BASE_URL) return process.env.XIMI_BASE_URL;
+  if (OPENROUTER_API_KEY) return OPENROUTER_BASE_URL;
   if (NVIDIA_API_KEY) return NVIDIA_BASE_URL;
+  if (FREEAI_API_KEY) return FREEAI_BASE_URL;
   if (process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY) return 'https://api.moonshot.ai/v1';
   if (process.env.OPENAI_API_KEY) return 'https://api.openai.com/v1';
-  return NVIDIA_BASE_URL;
+  return OPENROUTER_BASE_URL;
 }
 
 const DEFAULT_BASE_URL = pickDefaultBaseUrl();
 
 function pickDefaultModel(baseUrl) {
   if (process.env.XIMI_MODEL) return process.env.XIMI_MODEL;
+  if (/openrouter\.ai/i.test(baseUrl)) return DEFAULT_PLAN === 'paid' ? 'moonshotai/kimi-k3.1-pro' : 'nvidia/nemotron-3.5-lightning:free';
+  if (/freeai\.com/i.test(baseUrl)) return 'auto/coding:free';
   if (/api\.openai\.com/i.test(baseUrl)) return 'gpt-4o-mini';
   if (/moonshot\.(ai|cn)/i.test(baseUrl)) return 'kimi-k2-turbo-preview';
   return 'nvidia/nemotron-3.5-lightning-30b-a3b';
@@ -116,6 +129,88 @@ const PROVIDERS = [
     models: ['kimi-k2-turbo-preview', 'kimi-k2-thinking', 'kimi-latest', 'moonshot-v1-128k', 'moonshot-v1-32k', 'moonshot-v1-8k'],
   },
   {
+    id: 'openrouter',
+    label: 'OpenRouter — free & paid models',
+    baseUrl: OPENROUTER_BASE_URL,
+    keyUrl: 'https://openrouter.ai/settings/keys',
+    keyPlaceholder: 'sk-or-v1-…',
+    liveModels: true,
+    tiered: true,
+    tierModels: {
+      free: 'nvidia/nemotron-3.5-lightning:free',
+      paid: 'moonshotai/kimi-k3.1-pro',
+    },
+    freeModels: [
+      'nvidia/nemotron-3.5-lightning:free',
+      'z-ai/glm-5.3:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'google/gemma-4-31b-it:free',
+      'recursive/flint-v1.1:free',
+    ],
+    paidModels: [
+      'moonshotai/kimi-k3.1-pro',
+      'anthropic/claude-sonnet-5.6',
+      'anthropic/claude-opus-5.6',
+      'openai/gpt-5.4',
+      'google/gemini-3.8-flash',
+      'deepseek/deepseek-v4.1-flash',
+      'z-ai/glm-5.3',
+      'qwen/qwen4-max',
+      'x-ai/grok-4.7',
+    ],
+    models: [
+      'nvidia/nemotron-3.5-lightning:free',
+      'z-ai/glm-5.3:free',
+      'nvidia/nemotron-3.5-super-vl:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'google/gemma-4-31b-it:free',
+      'recursive/flint-v1.1:free',
+      'moonshotai/kimi-k3.1-pro',
+      'anthropic/claude-sonnet-5.6',
+      'anthropic/claude-opus-5.6',
+      'openai/gpt-5.4',
+      'google/gemini-3.8-flash',
+      'deepseek/deepseek-v4.1-flash',
+      'z-ai/glm-5.3',
+      'qwen/qwen4-max',
+      'x-ai/grok-4.7',
+    ],
+  },
+  {
+    id: 'freeai',
+    label: 'FreeAI — free models',
+    baseUrl: FREEAI_BASE_URL,
+    keyUrl: 'https://www.freeai.com',
+    keyPlaceholder: 'fai_…',
+    liveModels: true,
+    freeOnly: true,
+    tierModels: {
+      free: 'auto/coding:free',
+      paid: 'auto/coding:free',
+    },
+    freeModels: [
+      'auto/coding:free',
+      'auto/chat:free',
+      'auto/reasoning:free',
+      'cheaperinference/nemotron-3.5-lightning-free',
+      'cheaperinference/glyph-cluster',
+      'cheaperinference/beam-contributor',
+      'cheaperinference/flint-v1.1',
+      'cheaperinference/toolcall',
+    ],
+    models: [
+      'auto/coding:free',
+      'auto/chat:free',
+      'auto/reasoning:free',
+      'cheaperinference/nemotron-3.5-lightning-free',
+      'cheaperinference/glyph-cluster',
+      'cheaperinference/beam-contributor',
+      'cheaperinference/flint-v1.1',
+      'cheaperinference/toolcall',
+    ],
+  },
+  {
     id: 'openai',
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
@@ -135,13 +230,73 @@ const PROVIDERS = [
   },
 ];
 
-const DEFAULT_SYSTEM_PROMPT = [
-  'You are Ximi, a friendly, precise AI assistant.',
-  'Answer clearly and structure longer answers with Markdown (headings, short lists, tables when useful).',
-  'Always tag code blocks with the correct language and keep examples focused.',
-  'If you are not sure about something, say so instead of inventing facts.',
-  'Reply in the same language the user writes in.',
-].join(' ');
+const DEFAULT_PROVIDER =
+  PROVIDERS.find((p) => p.baseUrl && DEFAULT_BASE_URL.replace(/\/+$/, '').startsWith(p.baseUrl.replace(/\/+$/, ''))) || null;
+
+const PROVIDER_ENV_KEYS = {
+  nvidia: [NVIDIA_API_KEY],
+  openrouter: [OPENROUTER_API_KEY],
+  freeai: [FREEAI_API_KEY],
+  'moonshot-intl': [process.env.KIMI_API_KEY, process.env.MOONSHOT_API_KEY],
+  'moonshot-cn': [process.env.KIMI_API_KEY, process.env.MOONSHOT_API_KEY],
+  openai: [process.env.OPENAI_API_KEY],
+};
+
+const normalizeBase = (url) =>
+  String(url || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '');
+
+function providerForBaseUrl(baseUrl) {
+  const base = normalizeBase(baseUrl);
+  if (!base) return null;
+  return PROVIDERS.find((p) => p.baseUrl && normalizeBase(p.baseUrl) === base) || null;
+}
+
+function serverKeyForProvider(provider) {
+  if (!provider) return '';
+  const direct = (PROVIDER_ENV_KEYS[provider.id] || []).find(Boolean);
+  if (direct) return direct;
+  // Generic XIMI_API_KEY only applies to the configured default provider and
+  // is never borrowed from another provider's named key.
+  if (DEFAULT_PROVIDER && provider.id === DEFAULT_PROVIDER.id) return GENERIC_SERVER_KEY;
+  return '';
+}
+
+// Resolve the key for one request. A key typed in the browser wins; otherwise
+// the server key for the matched provider is used. Custom/unknown endpoints
+// never receive a server key.
+function resolveApiKey(baseUrl, clientKey) {
+  const typed = clampString(clientKey, 400).trim();
+  if (typed) return typed;
+  return serverKeyForProvider(providerForBaseUrl(baseUrl));
+}
+
+// OpenRouter models ending in ":free" (or FreeAI's free catalogue) are free;
+// every other OpenRouter model is billed as paid.
+function isFreeModelFor(provider, model) {
+  if (!provider) return false;
+  if (provider.freeOnly) return true;
+  if (!provider.tiered) return false;
+  return /:free$/i.test(model) || /-free$/i.test(model) || (provider.freeModels || []).includes(model);
+}
+
+// Automatic tier routing: free plan -> a free model, paid plan -> a paid model.
+// A model that already fits the plan is kept (so users can pick any free or any
+// paid model); a mismatched or empty choice is replaced by the plan default.
+function routeModelFor(provider, plan, requestedModel) {
+  const wantPlan = plan === 'paid' ? 'paid' : 'free';
+  const model = clampString(requestedModel, 120).trim();
+  if (provider?.tiered && provider.tierModels) {
+    if (!model) return { model: provider.tierModels[wantPlan], plan: wantPlan, routed: true };
+    const free = isFreeModelFor(provider, model);
+    if (wantPlan === 'free' && !free) return { model: provider.tierModels.free, plan: wantPlan, routed: true };
+    if (wantPlan === 'paid' && free) return { model: provider.tierModels.paid, plan: wantPlan, routed: true };
+    return { model, plan: wantPlan, routed: true };
+  }
+  return { model: model || DEFAULT_MODEL, plan: wantPlan, routed: false };
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -277,11 +432,21 @@ async function streamDemo(res, messages, signal) {
 /* upstream (OpenAI-compatible) streaming                               */
 /* ------------------------------------------------------------------ */
 
-async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal }) {
+async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal, plan, routed, requestedModel, maxTokens }) {
   const url = `${baseUrl}/chat/completions`;
-  sendEvent(res, { type: 'meta', mode: 'api', model, baseUrl });
+  sendEvent(res, {
+    type: 'meta',
+    mode: 'api',
+    model,
+    baseUrl,
+    plan,
+    routed: Boolean(routed),
+    requestedModel: requestedModel || model,
+  });
 
   let upstream;
+  const requestBody = { model, messages, stream: true };
+  if (maxTokens) requestBody.max_tokens = maxTokens;
   try {
     upstream = await fetch(url, {
       method: 'POST',
@@ -289,8 +454,10 @@ async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal })
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
         Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': 'https://github.com/adi14sri-blip/X-',
+        'X-Title': 'Ximi',
       },
-      body: JSON.stringify({ model, messages, stream: true }),
+      body: JSON.stringify(requestBody),
       signal,
     });
   } catch (err) {
@@ -445,9 +612,11 @@ function friendlyUpstreamError(status, detail, baseUrl) {
   return `${hints[status] || 'The provider returned an error.'} (HTTP ${status})${detail ? ` — ${detail}` : ''}`;
 }
 
-// Embedding / reranking / guard / detection models are not chat models.
+// Embedding / reranking / guard / detection / media-generation models are not chat models.
 const NON_CHAT_MODEL_RE =
-  /(embed|rerank|retriev|clip|guard|detector|moderation|whisper|transcribe|speech|tts|pii|decider|calibration|translate)/i;
+  /(embed|rerank|retriev|clip|guard|detector|moderation|whisper|transcribe|speech|tts|pii|decider|calibration|translate|lyria|imagen|veo|sora|dall-e|flux|stable-diffusion|seedream|seedance|hailuo|runway|udio|suno|eleven)/i;
+// Keep this vendor name boundary-aware: "inkling" contains the letters "kling".
+const NON_CHAT_MODEL_EXTRA_RE = /(^|[/_.-])kling([/_.-]|$)/i;
 
 function parseModelList(json, { chatOnly = false } = {}) {
   let list = [];
@@ -462,7 +631,12 @@ function parseModelList(json, { chatOnly = false } = {}) {
     const raw = typeof item === 'string' ? item : item?.id || item?.name || item?.model || item?.model_name;
     const id = typeof raw === 'string' ? raw.trim().replace(/^models\//, '') : '';
     if (!id || id.length > 160 || seen.has(id)) continue;
-    if (chatOnly && NON_CHAT_MODEL_RE.test(id)) continue;
+    if (chatOnly) {
+      if (NON_CHAT_MODEL_RE.test(id) || NON_CHAT_MODEL_EXTRA_RE.test(id)) continue;
+      // OpenRouter-style metadata: skip models that cannot output text.
+      const outputs = item?.architecture?.output_modalities;
+      if (Array.isArray(outputs) && outputs.length && !outputs.includes('text')) continue;
+    }
     seen.add(id);
     ids.push(id);
     if (ids.length >= 500) break;
@@ -482,8 +656,7 @@ async function handleModels(req, res) {
   if (!baseUrl) {
     return sendJson(res, 400, { error: 'The Base URL is not a valid http(s) URL.' });
   }
-  const clientKey = clampString(body.apiKey, 400).trim();
-  const apiKey = clientKey || SERVER_KEY;
+  const apiKey = resolveApiKey(baseUrl, body.apiKey);
   if (!apiKey) {
     return sendJson(res, 400, {
       error: 'Add an API key in Settings to load the live model list.',
@@ -553,20 +726,23 @@ async function handleChat(req, res) {
     return sendJson(res, 400, { error: 'The last message must come from the user.' });
   }
 
-  const provider = body.provider === 'demo' ? 'demo' : 'api';
-  const clientKey = clampString(body.apiKey, 400).trim();
-  const apiKey = clientKey || SERVER_KEY;
+  const mode = body.provider === 'demo' ? 'demo' : 'api';
   const baseUrl = normalizeBaseUrl(body.baseUrl);
-  const model = clampString(body.model, 120).trim() || DEFAULT_MODEL;
+  const apiProvider = providerForBaseUrl(baseUrl);
+  const apiKey = resolveApiKey(baseUrl, body.apiKey);
+  const plan = body.plan === 'paid' ? 'paid' : body.plan === 'free' ? 'free' : DEFAULT_PLAN;
+  const requestedModel = clampString(body.model, 120).trim();
+  const routed = routeModelFor(apiProvider, plan, requestedModel);
+  const model = routed.model;
   const systemPrompt = clampString(body.systemPrompt, 4000).trim() || DEFAULT_SYSTEM_PROMPT;
 
-  if (provider === 'api' && !apiKey) {
+  if (mode === 'api' && !apiKey) {
     return sendJson(res, 400, {
       error: 'No API key configured. Add one in Settings or switch to Demo mode.',
       code: 'NO_API_KEY',
     });
   }
-  if (provider === 'api' && !baseUrl) {
+  if (mode === 'api' && !baseUrl) {
     return sendJson(res, 400, { error: 'The Base URL in Settings is not a valid http(s) URL.' });
   }
 
@@ -588,11 +764,23 @@ async function handleChat(req, res) {
   });
 
   try {
-    if (provider === 'demo') {
+    if (mode === 'demo') {
       await streamDemo(res, messages, controller.signal);
     } else {
       const payload = [{ role: 'system', content: systemPrompt }, ...messages];
-      await streamUpstream(res, { baseUrl, apiKey, model, messages: payload, signal: controller.signal });
+      await streamUpstream(res, {
+        baseUrl,
+        apiKey,
+        model,
+        messages: payload,
+        signal: controller.signal,
+        plan: apiProvider?.tiered ? plan : undefined,
+        routed: routed.routed,
+        requestedModel,
+        // OpenRouter reserves credit against max_tokens; a finite cap keeps
+        // free-tier keys (and low-balance paid accounts) usable.
+        maxTokens: apiProvider?.tiered ? OPENROUTER_MAX_TOKENS : 0,
+      });
     }
   } catch (err) {
     if (!clientGone) {
@@ -625,15 +813,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/config') {
-      const defaultProvider = PROVIDERS.find((x) => x.baseUrl && DEFAULT_BASE_URL.startsWith(x.baseUrl.replace(/\/+$/, '')));
+      const serverKeys = {};
+      for (const provider of PROVIDERS) {
+        if (provider.id !== 'custom') serverKeys[provider.id] = Boolean(serverKeyForProvider(provider));
+      }
       return sendJson(res, 200, {
         app: 'Ximi',
         version: APP_VERSION,
         serverKey: Boolean(SERVER_KEY),
+        serverKeys,
         defaultBaseUrl: DEFAULT_BASE_URL,
         defaultModel: DEFAULT_MODEL,
-        defaultProvider: defaultProvider?.id || 'custom',
+        defaultProvider: DEFAULT_PROVIDER?.id || 'custom',
+        defaultPlan: DEFAULT_PLAN,
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
+        systemPromptSource: DEFAULT_PROMPT_SOURCE,
         providers: PROVIDERS,
       });
     }
@@ -665,7 +859,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`\n  Ximi — AI chat assistant`);
   console.log(`  http://localhost:${PORT}`);
-  console.log(`  provider default: ${DEFAULT_BASE_URL} (model: ${DEFAULT_MODEL})`);
+  console.log(`  provider default: ${DEFAULT_BASE_URL} (model: ${DEFAULT_MODEL}, plan: ${DEFAULT_PLAN})`);
   console.log(`  mode: ${SERVER_KEY ? 'API key detected on server' : 'Demo (no server API key)'}\n`);
 });
 
