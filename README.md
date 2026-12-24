@@ -92,7 +92,7 @@ Never commit real keys. Locally, put secrets in `~/.ximi.env` or a repo-root `.e
 
 ## GitHub Codespaces
 
-The repo ships with a devcontainer (`.devcontainer/`) that forwards port 3000 and auto-starts the server via `.devcontainer/start.sh`. Open the forwarded port (make it **Public** in the Ports tab if you want to share the URL) and Ximi is ready. Codespaces stop after their idle timeout; reopening the Codespace or starting it from the dashboard brings the server back via `postStartCommand`.
+The repo ships with a devcontainer (`.devcontainer/`) that forwards port 3000 (public by default via `portsAttributes.visibility`) and auto-starts the server via `.devcontainer/start.sh`. Open the forwarded port and Ximi is ready; change `visibility` to `private` if you don't want the URL to be publicly reachable. Codespaces stop after their idle timeout; reopening the Codespace or starting it from the dashboard brings the server back via `postStartCommand`.
 
 ## Project layout
 

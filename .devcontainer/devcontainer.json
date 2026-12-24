@@ -10,7 +10,8 @@
   "portsAttributes": {
     "3000": {
       "label": "Ximi",
-      "onAutoForward": "openPreview"
+      "onAutoForward": "openPreview",
+      "visibility": "public"
     }
   },
   "postCreateCommand": "bash .devcontainer/start.sh",
