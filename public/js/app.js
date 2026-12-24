@@ -11,7 +11,7 @@ import { createModelPicker } from './modelpicker.js';
 const LS_CHATS = 'ximi.chats.v2';
 const LS_ACTIVE = 'ximi.active.v2';
 const LS_SETTINGS = 'ximi.settings.v2';
-const DEFAULT_SETTINGS = { provider: 'demo', apiKey: '', baseUrl: '', model: '', systemPrompt: '', plan: 'free', theme: 'light' };
+const DEFAULT_SETTINGS = { provider: 'demo', apiKey: '', baseUrl: '', model: '', systemPrompt: '', plan: 'free', theme: 'light', keys: {} };
 const FALLBACK_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const FALLBACK_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 // Older curated NVIDIA NIM ids — replaced by the current live catalogue.
@@ -48,6 +48,7 @@ let settings = { ...DEFAULT_SETTINGS };
 let streaming = null; // { chatId, msgId, controller }
 let ui = { sidebarOpen: true };
 let prevModel = '';
+let prevBaseUrl = '';
 
 const appEl = $('#app');
 const chatInner = $('#chatInner');
@@ -137,6 +138,22 @@ function loadLocal() {
   for (const key of ['apiKey', 'baseUrl', 'model', 'systemPrompt']) {
     if (typeof settings[key] !== 'string') settings[key] = '';
   }
+  // Per-endpoint API keys: { [providerId or "custom:<baseUrl>"]: key }. Older
+  // saves only had one apiKey; migrate it to the endpoint it was used with.
+  const keys = {};
+  if (settings.keys && typeof settings.keys === 'object' && !Array.isArray(settings.keys)) {
+    for (const [k, v] of Object.entries(settings.keys)) {
+      if (typeof k === 'string' && typeof v === 'string') keys[k] = v.slice(0, 400);
+    }
+  }
+  settings.keys = keys;
+  if (settings.apiKey) {
+    const keyId = providerKeyId(settings.baseUrl);
+    if (!settings.keys[keyId]) settings.keys[keyId] = settings.apiKey;
+  } else if (hadSavedSettings) {
+    const stored = settings.keys[providerKeyId(settings.baseUrl)];
+    if (stored) settings.apiKey = stored;
+  }
 
   activeId = localStorage.getItem(LS_ACTIVE) || null;
   if (activeId && !chats.some((c) => c.id === activeId)) activeId = null;
@@ -206,6 +223,50 @@ const normalizeBase = (url) =>
     .trim()
     .replace(/\/+$/, '')
     .replace(/\/chat\/completions$/i, '');
+
+// Stable id for storing one API key per endpoint: known presets use the preset
+// id; any other OpenAI-compatible Base URL gets its own "custom:<url>" slot, so
+// switching endpoints never reuses (or leaks) another endpoint's key.
+function providerKeyId(baseUrl = currentBaseUrl()) {
+  const base = normalizeBase(baseUrl);
+  const provider = (serverConfig?.providers || []).find(
+    (p) => p.id !== 'custom' && p.baseUrl && normalizeBase(p.baseUrl) === base,
+  );
+  return provider ? provider.id : `custom:${base}`;
+}
+
+// Keep settings.apiKey (the key for the active endpoint) and settings.keys (one
+// key per endpoint) in sync, migrating the pre-2.3 single-key layout and any
+// custom:<base> keys that were saved before /api/config identified the preset.
+function reconcileKeys() {
+  if (!serverConfig) return;
+  for (const p of serverConfig.providers || []) {
+    if (p.id === 'custom' || !p.baseUrl) continue;
+    const legacyId = `custom:${normalizeBase(p.baseUrl)}`;
+    if (settings.keys[legacyId]) {
+      if (!settings.keys[p.id]) settings.keys[p.id] = settings.keys[legacyId];
+      delete settings.keys[legacyId];
+    }
+  }
+  const base = normalizeBase(settings.baseUrl || serverConfig.defaultBaseUrl || '');
+  if (!base) return;
+  const id = providerKeyId(base);
+  if (settings.apiKey) settings.keys[id] = settings.apiKey;
+  else if (settings.keys[id]) settings.apiKey = settings.keys[id];
+  else if (settings.keys.custom && id === 'custom') settings.apiKey = settings.keys.custom;
+  saveSettings();
+}
+
+async function refreshServerConfig() {
+  try {
+    const res = await fetch('/api/config', { cache: 'no-store' });
+    if (!res.ok) return false;
+    serverConfig = await res.json();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function currentBaseUrl() {
   return normalizeBase(settings.baseUrl || serverConfig?.defaultBaseUrl || FALLBACK_BASE_URL);
@@ -525,21 +586,71 @@ function buildApiMessages(chat) {
   return out.slice(-30);
 }
 
+// Parse one SSE frame. Returns true when the frame was a valid JSON event.
+function applyEventFrame(frame, assistantMsg) {
+  const data = frame
+    .split('\n')
+    .filter((l) => l.startsWith('data:'))
+    .map((l) => l.slice(5).replace(/^ /, ''))
+    .join('\n');
+  if (!data) return false;
+  let ev;
+  try {
+    ev = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  if (!ev || typeof ev !== 'object') return false;
+  if (ev.type === 'meta') {
+    assistantMsg.mode = ev.mode === 'demo' ? 'demo' : 'api';
+    if (ev.model) assistantMsg.model = ev.model;
+    if (ev.plan) assistantMsg.plan = ev.plan;
+    assistantMsg.routed = Boolean(ev.routed && ev.requestedModel && ev.model && ev.requestedModel !== ev.model);
+    if (assistantMsg.routed) assistantMsg.requestedModel = ev.requestedModel;
+  } else if (ev.type === 'delta') {
+    assistantMsg.content += ev.text || '';
+  } else if (ev.type === 'reasoning') {
+    assistantMsg.reasoning = (assistantMsg.reasoning || '') + (ev.text || '');
+  } else if (ev.type === 'error') {
+    assistantMsg.error = ev.message || 'Unknown error';
+    assistantMsg.errorStatus = Number.isFinite(ev.status) ? ev.status : 0;
+    assistantMsg.errorCode = typeof ev.code === 'string' ? ev.code : '';
+  }
+  return true;
+}
+
 async function runAssistant(chat, assistantMsg) {
   streaming = { chatId: chat.id, msgId: assistantMsg.id, controller: new AbortController() };
   updateComposerState();
 
-  const body = {
-    messages: buildApiMessages(chat),
-    provider: usingApi() ? 'api' : 'demo',
-    apiKey: settings.apiKey.trim(),
-    baseUrl: settings.baseUrl.trim() || serverConfig?.defaultBaseUrl || '',
-    model: chatModel(chat),
-    plan: currentPlan(),
-    systemPrompt: settings.systemPrompt.trim(),
-  };
+  const wantsApi = settings.provider === 'api';
 
   try {
+    // The first /api/config load can fail while a remote server is waking up.
+    // Retry before giving up so a server key is not silently treated as absent.
+    if (wantsApi && !settings.apiKey.trim() && !serverKeyAvailable()) {
+      await refreshServerConfig();
+      reconcileKeys();
+      updateModeUI();
+      if (!serverKeyAvailable()) {
+        const provider = currentProvider();
+        const label = provider ? provider.label.split(' — ')[0] : currentBaseUrl() || 'this endpoint';
+        throw new Error(
+          `API mode is on, but no API key is available for ${label}. Open Settings to add a key, or switch to Demo mode.`,
+        );
+      }
+    }
+
+    const body = {
+      messages: buildApiMessages(chat),
+      provider: wantsApi ? 'api' : 'demo',
+      apiKey: settings.apiKey.trim(),
+      baseUrl: settings.baseUrl.trim() || serverConfig?.defaultBaseUrl || '',
+      model: wantsApi ? chatModel(chat) : 'demo-offline',
+      plan: currentPlan(),
+      systemPrompt: settings.systemPrompt.trim(),
+    };
+
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -562,43 +673,27 @@ async function runAssistant(chat, assistantMsg) {
     const decoder = new TextDecoder();
     let buffer = '';
 
+    const drainFrames = () => {
+      buffer = buffer.replace(/\r\n/g, '\n');
+      let idx;
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const frame = buffer.slice(0, idx).replace(/\r/g, '');
+        buffer = buffer.slice(idx + 2);
+        if (applyEventFrame(frame, assistantMsg)) scheduleStreamUpdate(chat, assistantMsg);
+      }
+    };
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buffer.indexOf('\n\n')) !== -1) {
-        const frame = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        const data = frame
-          .split('\n')
-          .filter((l) => l.startsWith('data:'))
-          .map((l) => l.slice(5).trim())
-          .join('');
-        if (!data) continue;
-        let ev;
-        try {
-          ev = JSON.parse(data);
-        } catch {
-          continue;
-        }
-        if (ev.type === 'meta') {
-          assistantMsg.mode = ev.mode === 'demo' ? 'demo' : 'api';
-          if (ev.model) assistantMsg.model = ev.model;
-          assistantMsg.plan = ev.plan;
-          assistantMsg.routed = Boolean(ev.routed && ev.requestedModel && ev.model && ev.requestedModel !== ev.model);
-          if (assistantMsg.routed) assistantMsg.requestedModel = ev.requestedModel;
-        } else if (ev.type === 'delta') {
-          assistantMsg.content += ev.text || '';
-          scheduleStreamUpdate(chat, assistantMsg);
-        } else if (ev.type === 'reasoning') {
-          assistantMsg.reasoning = (assistantMsg.reasoning || '') + (ev.text || '');
-          scheduleStreamUpdate(chat, assistantMsg);
-        } else if (ev.type === 'error') {
-          assistantMsg.error = ev.message || 'Unknown error';
-        }
-      }
+      drainFrames();
     }
+    buffer += decoder.decode();
+    drainFrames();
+    // Trailing frame without the final blank line (proxy cut the connection
+    // right after the last delta): still apply it so the answer is not lost.
+    if (buffer.trim() && applyEventFrame(buffer, assistantMsg)) scheduleStreamUpdate(chat, assistantMsg);
   } catch (err) {
     if (err?.name === 'AbortError') assistantMsg.stopped = true;
     else assistantMsg.error = err?.message || String(err);
@@ -690,6 +785,7 @@ async function regenerate(msgId) {
 
   chat.messages = chat.messages.slice(0, idx);
   if (!chat.messages.length || chat.messages[chat.messages.length - 1].role !== 'user') {
+    saveChats(true);
     renderMain();
     return;
   }
@@ -816,11 +912,13 @@ const settingsCtl = createSettingsController({
   getServerConfig: () => serverConfig,
   onChange: (next) => {
     const chat = activeChat();
-    if (chat && next.model && next.model !== prevModel) {
+    const endpointChanged = normalizeBase(next.baseUrl) !== normalizeBase(prevBaseUrl);
+    if (chat && next.model && (next.model !== prevModel || endpointChanged)) {
       chat.model = next.model;
-      saveChats();
+      saveChats(true);
     }
     prevModel = next.model;
+    prevBaseUrl = next.baseUrl;
     updateModeUI();
     updateComposerState();
   },
@@ -945,17 +1043,26 @@ $('#demoHintBtn').addEventListener('click', () => {
     settings.baseUrl = serverConfig.defaultBaseUrl || '';
     settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
     settings.plan = serverConfig.defaultPlan === 'paid' ? 'paid' : 'free';
-    settings.apiKey = '';
+    settings.apiKey = settings.keys[providerKeyId(settings.baseUrl)] || '';
+  }
+  const serverPlan = serverConfig.defaultPlan === 'paid' ? 'paid' : 'free';
+  // When the click will use the server's key (no personal key saved for this
+  // endpoint), align the plan with the server's default. Otherwise a leftover
+  // Paid choice from Demo mode can hit a key-less-credit account and 402.
+  if (!settings.apiKey && settings.plan !== serverPlan) {
+    settings.plan = serverPlan;
+    settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
   }
   const legacy = LEGACY_NVIDIA_MODELS.has(settings.model);
   if (!settings.model || legacy) settings.model = serverConfig.defaultModel || FALLBACK_MODEL;
   settings.provider = 'api';
   saveSettings();
   prevModel = settings.model;
+  prevBaseUrl = settings.baseUrl;
   const chat = activeChat();
   if (chat) {
     chat.model = chatModel(chat);
-    saveChats();
+    saveChats(true);
   }
   updateModeUI();
   updateComposerState();
@@ -1005,12 +1112,7 @@ async function init() {
   attachmentsCtl.render();
   autoGrowPrompt();
 
-  try {
-    const res = await fetch('/api/config');
-    if (res.ok) serverConfig = await res.json();
-  } catch {
-    serverConfig = null;
-  }
+  if (!(await refreshServerConfig())) serverConfig = null;
 
   if (serverConfig) {
     if (!settings.baseUrl) settings.baseUrl = serverConfig.defaultBaseUrl || FALLBACK_BASE_URL;
@@ -1018,8 +1120,8 @@ async function init() {
     if (serverConfig.serverKey && !hadSavedSettings) {
       settings.provider = 'api';
       settings.plan = serverConfig.defaultPlan === 'paid' ? 'paid' : 'free';
-      saveSettings();
     }
+    reconcileKeys();
     // Saved NVIDIA settings from older builds may point at retired model ids.
     if (/integrate\.api\.nvidia\.com/i.test(normalizeBase(settings.baseUrl))) {
       let chatsChanged = false;
@@ -1042,6 +1144,7 @@ async function init() {
   }
 
   prevModel = settings.model;
+  prevBaseUrl = settings.baseUrl;
   updateModeUI();
   updateComposerState();
   if (isDesktop()) promptEl.focus({ preventScroll: true });

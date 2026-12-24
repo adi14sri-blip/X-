@@ -5,6 +5,10 @@ import { $, escapeHtml } from './util.js';
 export function createSettingsController({ getSettings, setSettings, getServerConfig, onChange, fetchModels, toast }) {
   const modal = $('#settingsModal');
   let currentPresetModels = [];
+  // Keys are edited per endpoint, so switching provider never sends the old
+  // provider's key to the new endpoint.
+  let draftKeys = {};
+  let activeKeyId = '';
 
   const providers = () => getServerConfig()?.providers || [];
   const defaultBase = () => getServerConfig()?.defaultBaseUrl || 'https://openrouter.ai/api/v1';
@@ -15,6 +19,20 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
       .replace(/\/+$/, '')
       .replace(/\/chat\/completions$/i, '');
   const providerForBase = (raw) => providers().find((p) => p.baseUrl && cleanBase(p.baseUrl) === cleanBase(raw)) || null;
+  // Known presets are keyed by preset id; every other endpoint gets its own
+  // "custom:<baseUrl>" slot so different custom servers never share a key.
+  const keyIdFor = (preset, base) =>
+    preset && preset.id !== 'custom' ? preset.id : `custom:${cleanBase(base)}`;
+
+  function activateKey(nextId) {
+    if (!nextId || nextId === activeKeyId) return;
+    const input = $('#setApiKey');
+    if (activeKeyId) draftKeys[activeKeyId] = input.value.trim();
+    activeKeyId = nextId;
+    input.value = draftKeys[nextId] || '';
+    input.type = 'password';
+    $('#toggleKeyBtn').textContent = 'Show';
+  }
 
   function selectedPlan() {
     return $('#planPaid').checked ? 'paid' : 'free';
@@ -119,16 +137,29 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
   }
 
   function syncPresetSelectFromBaseUrl() {
-    const base = $('#setBaseUrl').value.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
-    const match = providers().find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === base);
+    const base = cleanBase($('#setBaseUrl').value);
+    const match = providers().find((p) => p.baseUrl && cleanBase(p.baseUrl) === base);
     const sel = $('#setPreset');
+    const prevId = sel.value;
     if (match) {
       sel.value = match.id;
       setModelOptions(match.models);
       updateKeyPlaceholder(match);
     } else {
       sel.value = 'custom';
+      setModelOptions([]);
       updateKeyPlaceholder(null);
+    }
+    activateKey(keyIdFor(match, base));
+    // Switching the endpoint via the Base URL field must not keep a model id
+    // that belongs to the previous provider.
+    if (match && match.id !== prevId) {
+      if (match.tiered && match.tierModels) {
+        $('#setModel').value = match.tierModels[selectedPlan()] || match.tierModels.free;
+      } else if (match.models?.length) {
+        const cur = $('#setModel').value.trim();
+        if (!match.models.includes(cur)) $('#setModel').value = match.models[0];
+      }
     }
   }
 
@@ -145,16 +176,20 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     syncProviderUI();
     syncPlanUI();
 
-    const base = (s.baseUrl || '').trim().replace(/\/+$/, '');
-    const match = presets.find((p) => p.baseUrl && p.baseUrl.replace(/\/+$/, '') === base);
+    const rawBase = (s.baseUrl || '').trim();
+    const base = cleanBase(rawBase || defaultBase());
+    const match = presets.find((p) => p.baseUrl && cleanBase(p.baseUrl) === base) || null;
     sel.value = match ? match.id : 'custom';
     setModelOptions(match?.models || []);
     updateKeyPlaceholder(match);
 
-    $('#setApiKey').value = s.apiKey || '';
+    draftKeys = { ...(s.keys && typeof s.keys === 'object' ? s.keys : {}) };
+    activeKeyId = keyIdFor(match, base);
+    if (s.apiKey && !draftKeys[activeKeyId]) draftKeys[activeKeyId] = s.apiKey;
+    $('#setApiKey').value = draftKeys[activeKeyId] || '';
     $('#setApiKey').type = 'password';
     $('#toggleKeyBtn').textContent = 'Show';
-    $('#setBaseUrl').value = s.baseUrl || defaultBase();
+    $('#setBaseUrl').value = rawBase || defaultBase();
     $('#setBaseUrl').placeholder = defaultBase();
     $('#setModel').value = s.model || defaultModel();
     $('#setModel').placeholder = defaultModel();
@@ -170,7 +205,8 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
   function open() {
     fill(getSettings());
     modal.hidden = false;
-    if ($('#providerApi').checked && !$('#setApiKey').value && !getServerConfig()?.serverKey) {
+    const current = providerForBase($('#setBaseUrl').value);
+    if ($('#providerApi').checked && !$('#setApiKey').value && !providerHasServerKey(current)) {
       setTimeout(() => $('#setApiKey').focus(), 40);
     }
   }
@@ -188,6 +224,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
       model: cfg?.defaultModel || 'nvidia/nemotron-3.5-lightning:free',
       plan: cfg?.defaultPlan === 'paid' ? 'paid' : 'free',
       systemPrompt: '',
+      keys: {},
     };
   }
 
@@ -229,7 +266,9 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
       }
     }
 
-    const next = { ...getSettings(), provider, apiKey, baseUrl, model, plan, systemPrompt };
+    const finalKeyId = keyIdFor(preset, baseUrl);
+    const keys = { ...(getSettings().keys || {}), ...draftKeys, [finalKeyId]: apiKey };
+    const next = { ...getSettings(), provider, apiKey, baseUrl, model, plan, systemPrompt, keys };
     setSettings(next);
     onChange(next);
     close();
@@ -319,6 +358,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     setModelOptions(preset.models);
     updateKeyPlaceholder(preset);
     if (preset.baseUrl) $('#setBaseUrl').value = preset.baseUrl;
+    else $('#setBaseUrl').value = '';
     if (preset.tiered && preset.tierModels) {
       $('#setModel').value = preset.tierModels[selectedPlan()] || preset.tierModels.free;
     } else if (currentPresetModels.length) {
@@ -327,6 +367,7 @@ export function createSettingsController({ getSettings, setSettings, getServerCo
     } else if (preset.id === 'custom') {
       // keep whatever model the user typed for a custom endpoint
     }
+    activateKey(keyIdFor(preset, $('#setBaseUrl').value));
     updatePlanHint();
     syncPlanUI();
     updateBaseUrlHint();

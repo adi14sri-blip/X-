@@ -6,10 +6,10 @@
 
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildDemoReply } from './lib/demo.mjs';
 import { DEFAULT_PROMPT_SOURCE, DEFAULT_SYSTEM_PROMPT } from './lib/prompt.mjs';
 
@@ -40,7 +40,7 @@ loadEnvFile(path.join(__dirname, '.env'));
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 
 // Optional server-side keys (so a Codespace can share keys via secrets/env).
 // Provider-specific keys are preferred for their own endpoints; the generic
@@ -57,6 +57,9 @@ const GENERIC_SERVER_KEY = process.env.XIMI_API_KEY || '';
 const SERVER_KEY = GENERIC_SERVER_KEY || NVIDIA_API_KEY || OPENROUTER_API_KEY || FREEAI_API_KEY || OTHER_KEY;
 const DEFAULT_PLAN = process.env.XIMI_PLAN === 'paid' ? 'paid' : 'free';
 const OPENROUTER_MAX_TOKENS = Math.min(32_000, Math.max(256, Number(process.env.XIMI_MAX_TOKENS) || 3072));
+// Abort an upstream request that stops producing SSE data for this long, so a
+// stalled provider never leaves the chat spinning forever.
+const UPSTREAM_IDLE_TIMEOUT_MS = Math.max(0, Number(process.env.XIMI_UPSTREAM_TIMEOUT_MS) || 120_000);
 
 function pickDefaultBaseUrl() {
   if (process.env.XIMI_BASE_URL) return process.env.XIMI_BASE_URL;
@@ -248,10 +251,23 @@ const normalizeBase = (url) =>
     .replace(/\/+$/, '')
     .replace(/\/chat\/completions$/i, '');
 
+// Any OpenRouter host counts as OpenRouter even if the user pasted a slightly
+// different path, so plan routing and the max_tokens credit cap still apply.
+function isOpenRouterBase(baseUrl) {
+  try {
+    return /(^|\.)openrouter\.ai$/i.test(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
 function providerForBaseUrl(baseUrl) {
   const base = normalizeBase(baseUrl);
   if (!base) return null;
-  return PROVIDERS.find((p) => p.baseUrl && normalizeBase(p.baseUrl) === base) || null;
+  const exact = PROVIDERS.find((p) => p.baseUrl && normalizeBase(p.baseUrl) === base);
+  if (exact) return exact;
+  if (isOpenRouterBase(base)) return PROVIDERS.find((p) => p.id === 'openrouter') || null;
+  return null;
 }
 
 function serverKeyForProvider(provider) {
@@ -432,6 +448,56 @@ async function streamDemo(res, messages, signal) {
 /* upstream (OpenAI-compatible) streaming                               */
 /* ------------------------------------------------------------------ */
 
+const ERROR_HINTS = {
+  400: 'The provider rejected the request. The model name may be invalid for this endpoint.',
+  401: 'The API key was rejected. Double-check it in Settings.',
+  402: 'Payment required — the provider account has no credits for this model. On OpenRouter, switch to the Free plan or add credits.',
+  403: 'Access denied. Your key may not have permission to use this model.',
+  404: 'Endpoint or model not found. Check the Base URL and model name.',
+  408: 'The provider timed out. Try again in a moment.',
+  429: 'Rate limit or quota exceeded. Wait a moment or check your provider balance.',
+  500: 'The provider had an internal error. Try again in a moment.',
+  502: 'The provider is temporarily unreachable. Try again in a moment.',
+  503: 'The provider is overloaded. Try again in a moment.',
+  504: 'The provider gateway timed out. Try again in a moment.',
+};
+
+function upstreamErrorText(status, detail) {
+  const hint = ERROR_HINTS[status] || 'The provider returned an error.';
+  const clean = clampString(typeof detail === 'string' ? detail : JSON.stringify(detail), 600);
+  return `${hint}${status ? ` (HTTP ${status})` : ''}${clean ? ` — ${clean}` : ''}`;
+}
+
+// Some gateways put an HTTP-like status inside an error payload delivered with
+// a 200 SSE stream, e.g. { error: { message, code: 402 } }.
+function embeddedErrorStatus(json) {
+  const raw = json?.error?.status ?? json?.error?.code ?? json?.status;
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{3}$/.test(raw) ? Number(raw) : 0;
+  return n >= 400 && n <= 599 ? n : 0;
+}
+
+function errorDetailFromJson(json) {
+  const e = json?.error;
+  if (!e) return '';
+  if (typeof e === 'string') return e;
+  if (typeof e?.message === 'string') return e.message;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}
+
+function textFromContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+      .join('');
+  }
+  return '';
+}
+
 async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal, plan, routed, requestedModel, maxTokens }) {
   const url = `${baseUrl}/chat/completions`;
   sendEvent(res, {
@@ -444,9 +510,42 @@ async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal, p
     requestedModel: requestedModel || model,
   });
 
+  // Per-request controller so an idle timeout can abort the upstream fetch
+  // without touching the caller's AbortSignal (which also covers client
+  // disconnects).
+  const runController = new AbortController();
+  const forwardAbort = () => runController.abort();
+  if (signal.aborted) runController.abort();
+  else signal.addEventListener('abort', forwardAbort, { once: true });
+
+  let idleTimer = null;
+  let timedOut = false;
+  const idleMs = UPSTREAM_IDLE_TIMEOUT_MS;
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    if (!idleMs) return;
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      runController.abort();
+    }, idleMs);
+  };
+  const cleanup = () => {
+    clearTimeout(idleTimer);
+    signal.removeEventListener('abort', forwardAbort);
+  };
+  const fail = (message, extra = {}) => {
+    if (signal.aborted || res.writableEnded || res.destroyed) return;
+    sendEvent(res, { type: 'error', message, ...extra });
+    sendEvent(res, { type: 'done' });
+    res.end();
+  };
+  const timeoutMessage = () =>
+    `The provider stopped responding (no data for ${Math.round(idleMs / 1000)}s). Try again, pick a lighter model, or check the provider status.`;
+
   let upstream;
   const requestBody = { model, messages, stream: true };
   if (maxTokens) requestBody.max_tokens = maxTokens;
+  armIdle();
   try {
     upstream = await fetch(url, {
       method: 'POST',
@@ -458,100 +557,232 @@ async function streamUpstream(res, { baseUrl, apiKey, model, messages, signal, p
         'X-Title': 'Ximi',
       },
       body: JSON.stringify(requestBody),
-      signal,
+      signal: runController.signal,
     });
   } catch (err) {
+    cleanup();
     if (signal.aborted) return;
+    if (timedOut) return fail(timeoutMessage(), { code: 'UPSTREAM_TIMEOUT' });
     const reason = err?.cause?.code || err?.message || 'network error';
-    sendEvent(res, {
-      type: 'error',
-      message: `Could not reach ${url} (${reason}). Check the Base URL in Settings and your network connection.`,
+    return fail(`Could not reach ${url} (${reason}). Check the Base URL in Settings and your network connection.`, {
+      code: 'UPSTREAM_UNREACHABLE',
     });
-    sendEvent(res, { type: 'done' });
-    res.end();
-    return;
   }
 
   if (!upstream.ok) {
     const raw = await upstream.text().catch(() => '');
+    cleanup();
+    if (signal.aborted) return;
     let detail = raw.slice(0, 600);
     try {
       const parsed = JSON.parse(raw);
-      detail = parsed?.error?.message || parsed?.message || detail;
+      detail = errorDetailFromJson(parsed) || parsed?.message || detail;
     } catch {
       /* keep raw text */
     }
-    const hints = {
-      400: 'The provider rejected the request. The model name may be invalid for this endpoint.',
-      401: 'The API key was rejected. Double-check it in Settings.',
-      403: 'Access denied. Your key may not have permission to use this model.',
-      404: 'Endpoint or model not found. Check the Base URL and model name.',
-      429: 'Rate limit or quota exceeded. Wait a moment or check your provider balance.',
-      500: 'The provider had an internal error. Try again in a moment.',
-      502: 'The provider is temporarily unreachable. Try again in a moment.',
-      503: 'The provider is overloaded. Try again in a moment.',
-    };
-    sendEvent(res, {
-      type: 'error',
+    return fail(upstreamErrorText(upstream.status, detail), {
       status: upstream.status,
-      message: `${hints[upstream.status] || 'The provider returned an error.'} (HTTP ${upstream.status})${detail ? ` — ${detail}` : ''}`,
+      code: upstream.status === 402 ? 'INSUFFICIENT_CREDITS' : 'UPSTREAM_ERROR',
     });
-    sendEvent(res, { type: 'done' });
-    res.end();
-    return;
+  }
+
+  const contentType = String(upstream.headers.get('content-type') || '').toLowerCase();
+  const isSse = contentType.includes('text/event-stream');
+
+  // Some gateways ignore stream:true and reply with one JSON document. Handle
+  // that instead of treating it as an empty stream (the old "no answer" bug).
+  if (!isSse) {
+    let raw = '';
+    try {
+      raw = await upstream.text();
+      let json;
+      try {
+        json = JSON.parse(raw);
+      } catch {
+        // Content-Type lied and the gateway sent SSE without the right header.
+        if (/^\s*(data:|event:|:)/m.test(raw)) {
+          cleanup();
+          return await consumeSseText(raw);
+        }
+        cleanup();
+        return fail(`The provider returned an unexpected non-streaming response. ${raw.slice(0, 300)}`.trim(), {
+          code: 'BAD_UPSTREAM_RESPONSE',
+        });
+      }
+      cleanup();
+      if (signal.aborted) return;
+      const errText = errorDetailFromJson(json);
+      const embedded = errText && !Array.isArray(json?.choices);
+      if (embedded) {
+        return fail(upstreamErrorText(embeddedErrorStatus(json), errText), {
+          code: embeddedErrorStatus(json) === 402 ? 'INSUFFICIENT_CREDITS' : 'UPSTREAM_ERROR',
+          ...(embeddedErrorStatus(json) ? { status: embeddedErrorStatus(json) } : {}),
+        });
+      }
+      const choice = json?.choices?.[0];
+      const reasoning =
+        choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? choice?.delta?.reasoning_content ?? choice?.delta?.reasoning;
+      if (reasoning) sendEvent(res, { type: 'reasoning', text: String(reasoning) });
+      const content = textFromContent(choice?.message?.content ?? choice?.delta?.content ?? choice?.text);
+      if (content) sendEvent(res, { type: 'delta', text: content });
+      if (choice?.finish_reason) sendEvent(res, { type: 'finish', reason: choice.finish_reason });
+      if (!signal.aborted) {
+        sendEvent(res, { type: 'done' });
+        res.end();
+      }
+      return;
+    } catch (err) {
+      cleanup();
+      if (signal.aborted) return;
+      return fail(`Could not read the provider response: ${err?.message || err}`, { code: 'UPSTREAM_READ_ERROR' });
+    }
+  }
+
+  async function consumeSseText(text) {
+    const lines = text.split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      let json;
+      try {
+        json = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+      const errText = errorDetailFromJson(json);
+      if (errText && !Array.isArray(json?.choices)) {
+        const errStatus = embeddedErrorStatus(json);
+        return fail(upstreamErrorText(errStatus, errText), {
+          code: errStatus === 402 ? 'INSUFFICIENT_CREDITS' : 'UPSTREAM_ERROR',
+          ...(errStatus ? { status: errStatus } : {}),
+        });
+      }
+      const choice = json?.choices?.[0];
+      const delta = choice?.delta || {};
+      const reasoning =
+        typeof delta.reasoning_content === 'string' && delta.reasoning_content
+          ? delta.reasoning_content
+          : typeof delta.reasoning === 'string'
+            ? delta.reasoning
+            : '';
+      if (reasoning) sendEvent(res, { type: 'reasoning', text: reasoning });
+      const content =
+        textFromContent(delta.content) || (typeof choice?.message?.content === 'string' ? choice.message.content : '');
+      if (content) sendEvent(res, { type: 'delta', text: content });
+      if (choice?.finish_reason) sendEvent(res, { type: 'finish', reason: choice.finish_reason });
+    }
+    if (!signal.aborted) {
+      sendEvent(res, { type: 'done' });
+      res.end();
+    }
+  }
+
+  if (!upstream.body) {
+    cleanup();
+    return fail('The provider returned an empty response body.', { code: 'BAD_UPSTREAM_RESPONSE' });
   }
 
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let done = false;
+  let streamError = '';
+  let streamErrorExtra = {};
+
+  // Returns true when the stream should stop (an error payload was seen).
+  const handlePayload = (payload) => {
+    let json;
+    try {
+      json = JSON.parse(payload);
+    } catch {
+      return false;
+    }
+    if (!json || typeof json !== 'object') return false;
+    const errText = errorDetailFromJson(json);
+    if (errText && !Array.isArray(json.choices)) {
+      streamError = upstreamErrorText(embeddedErrorStatus(json), errText);
+      streamErrorExtra = {
+        code: embeddedErrorStatus(json) === 402 ? 'INSUFFICIENT_CREDITS' : 'UPSTREAM_ERROR',
+        ...(embeddedErrorStatus(json) ? { status: embeddedErrorStatus(json) } : {}),
+      };
+      return true;
+    }
+    const choice = Array.isArray(json.choices) ? json.choices[0] : null;
+    if (!choice) return false;
+    const delta = choice.delta || {};
+    // NVIDIA NIM / DeepSeek reasoning models use reasoning_content; some use reasoning.
+    const reasoning =
+      typeof delta.reasoning_content === 'string' && delta.reasoning_content
+        ? delta.reasoning_content
+        : typeof delta.reasoning === 'string'
+          ? delta.reasoning
+          : typeof choice.message?.reasoning_content === 'string'
+            ? choice.message.reasoning_content
+            : '';
+    if (reasoning) sendEvent(res, { type: 'reasoning', text: reasoning });
+    // Some providers emit a final full message instead of a delta.
+    let content = textFromContent(delta.content);
+    if (!content) content = textFromContent(choice.message?.content) || textFromContent(choice.text);
+    if (content) sendEvent(res, { type: 'delta', text: content });
+    if (choice.finish_reason) sendEvent(res, { type: 'finish', reason: choice.finish_reason });
+    return false;
+  };
+
+  const handleLine = (rawLine) => {
+    const line = rawLine.replace(/\r$/, '');
+    if (!line || line.startsWith(':')) return false;
+    if (!line.startsWith('data:')) return false;
+    const payload = line.slice(5).trim();
+    if (!payload) return false;
+    if (payload === '[DONE]') return true;
+    return handlePayload(payload);
+  };
 
   try {
     while (!done) {
+      armIdle();
       const { value, done: streamDone } = await reader.read();
       if (streamDone) break;
+      armIdle();
       buffer += decoder.decode(value, { stream: true });
-
       let newline;
       while ((newline = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, newline).trim();
+        const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
-        if (!line || !line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (payload === '[DONE]') {
+        if (handleLine(line)) {
           done = true;
           break;
         }
-        let json;
-        try {
-          json = JSON.parse(payload);
-        } catch {
-          continue;
-        }
-        const choice = json.choices?.[0];
-        const delta = choice?.delta || {};
-        // NVIDIA NIM / DeepSeek reasoning models use reasoning_content; some use reasoning.
-        const reasoning = typeof delta.reasoning_content === 'string' && delta.reasoning_content ? delta.reasoning_content : delta.reasoning;
-        if (typeof reasoning === 'string' && reasoning) {
-          sendEvent(res, { type: 'reasoning', text: reasoning });
-        }
-        // Some providers emit a final full message instead of a delta.
-        const content = typeof delta.content === 'string' && delta.content ? delta.content : typeof choice?.message?.content === 'string' ? choice.message.content : '';
-        if (content) {
-          sendEvent(res, { type: 'delta', text: content });
-        }
-        if (choice?.finish_reason) {
-          sendEvent(res, { type: 'finish', reason: choice.finish_reason });
-        }
+      }
+    }
+    // Flush any final line that arrived without a trailing newline.
+    if (!done && !streamError) {
+      buffer += decoder.decode();
+      if (buffer.trim()) handleLine(buffer);
+    }
+    if (streamError) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
       }
     }
   } catch (err) {
-    if (!signal.aborted) {
-      sendEvent(res, { type: 'error', message: `The response stream was interrupted: ${err?.message || err}` });
+    if (!signal.aborted && !timedOut && !streamError) {
+      streamError = `The response stream was interrupted: ${err?.message || err}`;
+      streamErrorExtra = { code: 'STREAM_INTERRUPTED' };
     }
   }
 
-  if (!signal.aborted && !res.writableEnded) {
+  cleanup();
+  if (signal.aborted) return;
+  if (!streamError && timedOut) {
+    streamError = timeoutMessage();
+    streamErrorExtra = { code: 'UPSTREAM_TIMEOUT' };
+  }
+  if (streamError) sendEvent(res, { type: 'error', message: streamError, ...streamErrorExtra });
+  if (!res.writableEnded && !res.destroyed) {
     sendEvent(res, { type: 'done' });
     res.end();
   }
@@ -856,12 +1087,44 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`\n  Ximi — AI chat assistant`);
-  console.log(`  http://localhost:${PORT}`);
-  console.log(`  provider default: ${DEFAULT_BASE_URL} (model: ${DEFAULT_MODEL}, plan: ${DEFAULT_PLAN})`);
-  console.log(`  mode: ${SERVER_KEY ? 'API key detected on server' : 'Demo (no server API key)'}\n`);
-});
+// Compare real paths: Node resolves import.meta.url through symlinks (e.g.
+// /var -> /private/var on macOS), while process.argv[1] keeps the invoked path.
+function canonicalFileUrl(p) {
+  try {
+    return pathToFileURL(realpathSync(p)).href;
+  } catch {
+    return pathToFileURL(path.resolve(p)).href;
+  }
+}
 
-process.on('SIGTERM', () => server.close(() => process.exit(0)));
-process.on('SIGINT', () => server.close(() => process.exit(0)));
+const isMainModule = process.argv[1] && canonicalFileUrl(process.argv[1]) === canonicalFileUrl(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  server.listen(PORT, HOST, () => {
+    console.log(`\n  Ximi — AI chat assistant`);
+    console.log(`  http://localhost:${PORT}`);
+    console.log(`  provider default: ${DEFAULT_BASE_URL} (model: ${DEFAULT_MODEL}, plan: ${DEFAULT_PLAN})`);
+    console.log(`  mode: ${SERVER_KEY ? 'API key detected on server' : 'Demo (no server API key)'}\n`);
+  });
+
+  process.on('SIGTERM', () => server.close(() => process.exit(0)));
+  process.on('SIGINT', () => server.close(() => process.exit(0)));
+}
+
+export {
+  APP_VERSION,
+  PROVIDERS,
+  DEFAULT_BASE_URL,
+  DEFAULT_MODEL,
+  DEFAULT_PLAN,
+  serverKeyForProvider,
+  providerForBaseUrl,
+  resolveApiKey,
+  isFreeModelFor,
+  routeModelFor,
+  normalizeBaseUrl,
+  normalizeMessages,
+  parseModelList,
+  errorDetailFromJson,
+  upstreamErrorText,
+};
